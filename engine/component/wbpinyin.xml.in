@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>com.github.dusthunter.wbpinyin</name>
+  <description>五笔拼音混输组件</description>
+  <exec>@LIBDIR@/engine/ibus-engine-wbpinyin --ibus</exec>
+  <version>0.1.0</version>
+  <author>dusthunter</author>
+  <license>GPL-3.0-or-later</license>
+  <homepage>https://github.com/dusthunter/wbpinyin</homepage>
+  <textdomain>wbpinyin</textdomain>
+  <engines>
+    <engine>
+      <name>wbpinyin</name>
+      <language>zh</language>
+      <license>GPL-3.0-or-later</license>
+      <author>dusthunter</author>
+      <icon>@LIBDIR@/engine/icon.svg</icon>
+      <layout>us</layout>
+      <longname>五笔拼音</longname>
+      <description>五笔86与拼音混输，支持语音输入</description>
+      <rank>0</rank>
+    </engine>
+  </engines>
+</component>

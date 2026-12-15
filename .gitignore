@@ -1,0 +1,9 @@
+# build inputs & outputs (regenerable)
+data/
+third_party/
+engine/wbpinyin/dictdata/
+
+# python
+__pycache__/
+*.pyc
+.venv*/

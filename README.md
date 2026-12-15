@@ -1,0 +1,130 @@
+# wbpinyin — 五笔拼音混输输入法（ibus）+ 本地语音输入
+
+面向 Linux（GNOME/Wayland，ibus）的主力输入法：
+
+- **五笔 86 + 拼音混输**：默认五笔取码，不会打的字直接拼拼音，无需切换模式；
+  支持 `xi'an` 式隔音符。词库为微软五笔 86 全码表（53 万条，含词组）+
+  Rime 拼音词库（6 万词/1.7 万单字），词频排序。
+- **中英文 / 标点 / 全角半角** 快捷键切换（Shift、Ctrl+.、Ctrl+Shift+M）。
+- **语音输入**：Ctrl+Alt+V 全局热键，PipeWire 录音，whisper.cpp
+  large-v3-turbo 本地 GPU 推理（RTX 3060 上短句约 1 秒），识别结果直接上屏。
+  静默自动停，全程离线。
+
+## 按键说明（中文模式下）
+
+| 按键 | 功能 |
+|---|---|
+| a-z | 输入编码（五笔码或拼音，自动混合出候选） |
+| `'` | 隔音符，强制拼音模式（如 `xi'an` → 西安） |
+| Space / Enter | 上屏当前候选；无候选时上屏原始编码 |
+| 1-9 | 选择当前页第 N 个候选 |
+| Shift（单击） | 中/英模式切换（英文模式直接透传按键） |
+| Ctrl+. | 中/英标点切换 |
+| Ctrl+Shift+M | 全角/半角切换 |
+| Ctrl+Alt+V | 语音输入开关（任何模式下可用） |
+| Backspace / Esc | 删字 / 清空编码 |
+| PageUp/PageDown、-、=、[、] | 候选翻页 |
+| ↑↓ ←→ | 移动候选光标 |
+
+引擎级开关 Ctrl+Space（ibus 框架默认）由 ibus 处理。
+
+## 语音输入流程
+
+1. Ctrl+Alt+V 开始录音（提示音），再次按 Ctrl+Alt+V 或停顿约 1.2 秒自动停止；
+2. whisper-server（常驻、模型预加载）GPU 推理，silero VAD 过滤非语音片段
+   （避免对噪声产生"Thank you"这类幻觉上屏）；
+3. 文本经 ibus 引擎直接提交到焦点应用。若当前激活的不是本输入法，
+   守护进程会临时切换引擎完成上屏再切回。
+
+最长录音 60 秒；阈值等参数见 `~/.config/wbpinyin/voice.json`
+（`silence_threshold` 静默判定 RMS 阈值、`silence_timeout` 自动停止静默时长、
+`vad`/`vad_model` 语音活动检测、`language` 识别语言）。
+
+## 安装
+
+```bash
+./setup/install.sh        # 需要 sudo（仅安装 ibus 组件 XML 一步）
+```
+
+脚本是幂等的，可重复执行。完成后：
+
+- Super+Space 切换到「五笔拼音」；
+- Ctrl+Alt+V 试用语音输入。
+
+卸载：`./setup/uninstall.sh`（保留 `~/.config/wbpinyin` 配置）。
+
+## 目录结构
+
+```
+engine/
+├── ibus-engine-wbpinyin      # ibus 引擎启动器
+├── component/wbpinyin.xml.in # ibus 组件定义模板
+├── icon.svg
+├── wbpinyin/                 # 引擎包
+│   ├── main.py               # 组件注册 + 语音注入 D-Bus 接口
+│   ├── engine.py             # 按键处理/候选合并/中英全角标点
+│   ├── dicts.py              # 五笔/拼音查询（前缀缓存）
+│   └── dictdata/             # 构建生成的词库（pickle）
+├── build/build_dicts.py      # 词库构建脚本
+└── tests/test_dicts.py       # 词库单元测试
+voice/
+├── wbpinyin-voice            # CLI（toggle/status/transcribe/--service）
+└── wbpinyin_voice/
+    ├── daemon.py             # 状态机 + D-Bus + 文本注入
+    ├── recorder.py           # pw-record 录音 + 静默检测
+    ├── asr.py                # whisper-server 生命周期 + HTTP 客户端
+    └── config.py
+setup/
+├── fetch-data.sh             # 词库源下载
+├── install.sh / uninstall.sh
+└── wbpinyin-voice.service    # systemd 用户服务
+data/                         # 词库源文件（gitignore）
+third_party/                  # whisper.cpp + 模型（gitignore）
+```
+
+## 词库源
+
+- 五笔 86：微软五笔码表（`data/wubi86ms.txt`，来自
+  [undus5/rime-wubi86s](https://github.com/undus5/rime-wubi86s)，UTF-16 文本，
+  53 万条含词组）
+- 拼音：[rime-pinyin-simp](https://github.com/rime/rime-pinyin-simp) /
+  KyleBing 整理版（`data/pinyin_simp.dict.yaml`，10 万条带词频）
+
+重新构建词库：`python3 engine/build/build_dicts.py`
+
+## 语音模型
+
+whisper.cpp `large-v3-turbo`（GGUF 量化版 ggml-large-v3-turbo.bin，1.6GB），
+构建：
+
+```bash
+cd third_party/whisper.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES=86 \
+      -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
+      -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13
+cmake --build build -j$(nproc)
+```
+
+模型下载（hf-mirror 对部分仓库失效，用旧 org 仓库地址）：
+
+```bash
+curl -L -o third_party/models/ggml-large-v3-turbo.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+```
+
+## 故障排查
+
+- **引擎列表里没有**：`ibus restart`；检查 `/usr/share/ibus/component/wbpinyin.xml`。
+- **语音守护进程**：`systemctl --user status wbpinyin-voice`、
+  `journalctl --user -u wbpinyin-voice`；`wbpinyin-voice status`。
+- **识别链路单测**：`wbpinyin-voice transcribe 某.wav`（16k 单声道 WAV 或裸 s16le）。
+- **录音无声音**：确认默认麦克风（`pw-cli ls Node | grep -i source` 等）。
+- **识别语言**：`~/.config/wbpinyin/voice.json` 的 `language`（默认 auto，
+  可固定 `zh`）。
+
+## 已知边界（v0.1）
+
+- 无用户词频学习/自定义短语（后续）。
+- 模糊音（zh/z 等）未开启（后续可加配置）。
+- 全角模式只影响上屏文本，编码串始终半角。

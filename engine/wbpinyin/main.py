@@ -1,0 +1,89 @@
+"""Component entry point: registers the engine with IBus and serves the
+unix-socket endpoint used by the voice daemon to inject recognized text.
+
+Run with --ibus when launched by ibus-daemon (normal operation); without
+arguments it registers the component directly for debugging.
+"""
+
+import sys
+
+import gi
+gi.require_version('IBus', '1.0')
+from gi.repository import GLib, GObject, IBus
+
+from .engine import WbpinyinEngine, get_dicts
+from .ipc import ENGINE_SOCK, UnixLineServer
+
+COMPONENT_NAME = 'com.github.dusthunter.wbpinyin'
+ENGINE_NAME = 'wbpinyin'
+
+
+class IMApp:
+    def __init__(self, exec_by_ibus):
+        self.component = IBus.Component.new(
+            COMPONENT_NAME, 'Wubi Pinyin Component', '0.1.0',
+            'GPL-3.0-or-later', 'dusthunter',
+            'https://github.com/dusthunter/wbpinyin',
+            '/usr/bin/true', 'wbpinyin')
+        desc = IBus.EngineDesc.new(
+            ENGINE_NAME, '五笔拼音', 'zh',
+            '五笔86与拼音混输输入法', 'GPL-3.0-or-later',
+            'dusthunter', '', 'us')
+        self.component.add_engine(desc)
+
+        self.mainloop = GLib.MainLoop()
+        self.bus = IBus.Bus()
+        self.bus.connect('disconnected', self._bus_disconnected_cb)
+        self.factory = IBus.Factory.new(self.bus.get_connection())
+        self.factory.add_engine(ENGINE_NAME, GObject.type_from_name('WbpinyinEngine'))
+
+        # preload dictionaries so the first activation is instant
+        get_dicts()
+
+        # voice text injection endpoint
+        self.ipc = UnixLineServer(ENGINE_SOCK, self._on_ipc)
+        self.ipc.start()
+
+        if exec_by_ibus:
+            self.bus.request_name(COMPONENT_NAME, 0)
+        else:
+            self.bus.register_component(self.component)
+            self.bus.set_global_engine_async(ENGINE_NAME, -1, None, None, None)
+
+    def run(self):
+        self.mainloop.run()
+
+    def _bus_disconnected_cb(self, bus):
+        self.mainloop.quit()
+
+    def _on_ipc(self, sock, obj):
+        if obj.get('cmd') == 'insert':
+            text = obj.get('text', '')
+            ok = False
+            engine = WbpinyinEngine.current
+            if engine is not None and text:
+                try:
+                    engine.commit_text(IBus.Text.new_from_string(text))
+                    ok = True
+                except Exception as e:  # noqa: BLE001
+                    _log(f'InsertText failed: {e}')
+            return {'ok': ok}
+        return {'ok': False, 'error': f'unknown command: {obj.get("cmd")}'}
+
+
+def _log(msg):
+    print(f'[wbpinyin] {msg}', file=sys.stderr, flush=True)
+
+
+def main():
+    try:
+        import locale
+        locale.setlocale(locale.LC_ALL, '')
+    except Exception:  # noqa: BLE001
+        pass
+    IBus.init()
+    IMApp('--ibus' in sys.argv[1:]).run()
+
+
+if __name__ == '__main__':
+    main()

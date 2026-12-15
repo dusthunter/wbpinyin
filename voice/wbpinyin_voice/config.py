@@ -1,0 +1,48 @@
+"""Voice daemon configuration (~/.config/wbpinyin/voice.json)."""
+
+import json
+import os
+
+CONFIG_PATH = os.path.expanduser('~/.config/wbpinyin/voice.json')
+
+DEFAULTS = {
+    # filled in by the installer (or set manually for a dev checkout)
+    'server_bin': '',
+    'model': '',
+    'public_dir': '',
+    # ASR
+    'language': 'auto',
+    'host': '127.0.0.1',
+    'port': 27183,
+    'server_timeout': 60.0,
+    'vad': True,
+    'vad_model': '',
+    # recording
+    'sample_rate': 16000,
+    'silence_threshold': 400,
+    'silence_timeout': 1.2,
+    'min_duration': 0.4,
+    'max_duration': 60.0,
+    'beep': True,
+    # engine fallback
+    'engine_name': 'wbpinyin',
+}
+
+
+def load():
+    cfg = dict(DEFAULTS)
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, encoding='utf-8') as f:
+                user = json.load(f)
+            if isinstance(user, dict):
+                cfg.update({k: v for k, v in user.items() if k in DEFAULTS})
+        except (json.JSONDecodeError, OSError):
+            pass
+    return cfg
+
+
+def save(cfg):
+    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+    with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)

@@ -1,0 +1,12 @@
+[Unit]
+Description=wbpinyin voice input daemon
+Documentation=file://%h/.local/lib/wbpinyin/README.md
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/wbpinyin/voice/wbpinyin-voice --service
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

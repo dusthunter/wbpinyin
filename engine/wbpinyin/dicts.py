@@ -1,0 +1,145 @@
+"""Dictionary loading and lookup for the wbpinyin engine.
+
+Data files are produced by engine/build/build_dicts.py:
+  dictdata/wubi.dat    Wubi 86 code -> text, sorted by code + prefix top-N cache
+  dictdata/pinyin.dat  pinyin -> text (words/chars) + readings + prefix top-N
+"""
+
+import heapq
+import os
+import pickle
+from bisect import bisect_left
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_GT = '{'  # sorts after 'z', used as prefix-range upper bound
+
+
+class WubiDict:
+    """Wubi 86 lookup. Codes are 1-4 lowercase letters."""
+
+    def __init__(self, path=None):
+        path = path or os.path.join(_HERE, 'dictdata', 'wubi.dat')
+        with open(path, 'rb') as f:
+            d = pickle.load(f)
+        self.codes = d['codes']
+        self.texts = d['texts']
+        self.weights = d['weights']
+        self.top = d['top']
+        self._cache = {}
+
+    def lookup(self, prefix, cap=10):
+        """Ordered candidate texts for a code prefix (len 1-4)."""
+        if not prefix or len(prefix) > 4:
+            return []
+        if len(prefix) <= 2:
+            res = self.top.get(prefix)
+            return res[:cap] if res else []
+        cached = self._cache.get(prefix)
+        if cached is not None:
+            return cached[:cap]
+        lo = bisect_left(self.codes, prefix)
+        hi = bisect_left(self.codes, prefix + _GT)
+        best = {}
+        for i in range(lo, hi):
+            code = self.codes[i]
+            # entries whose code is exactly this length outrank longer ones
+            score = self.weights[i] * (2 if len(code) == len(prefix) else 1)
+            text = self.texts[i]
+            if text not in best or score > best[text]:
+                best[text] = score
+        res = [t for t, _ in heapq.nlargest(cap * 2, best.items(), key=lambda kv: kv[1])]
+        if len(self._cache) > 4096:
+            self._cache.clear()
+        self._cache[prefix] = res
+        return res[:cap]
+
+
+class PinyinDict:
+    """Pinyin lookup: word candidates + single-char fallback."""
+
+    def __init__(self, path=None):
+        path = path or os.path.join(_HERE, 'dictdata', 'pinyin.dat')
+        with open(path, 'rb') as f:
+            d = pickle.load(f)
+        self.words = d['words']        # concatenated pinyin -> [(text, weight)]
+        self.wkeys = d['wkeys']        # sorted word keys
+        self.chars = d['chars']        # syllable -> [(char, weight)]
+        self.syllables = d['syllables']
+        self.syllable_set = set(self.syllables)
+        self.top = d['top']            # 1-2 char prefix -> [text]
+        self.word2py = d['word2py']    # text -> pinyin (auxiliary display)
+        self.char2py = d['char2py']    # char -> [syllables]
+        self._cache = {}
+
+    def lookup(self, s, cap=12):
+        """Ordered candidate texts for a pinyin string (a-z, no tones)."""
+        if not s or len(s) > 12 or not s.isalpha() or not s.islower():
+            return []
+        out = []
+        seen = set()
+
+        def add(texts):
+            for t in texts:
+                if t not in seen:
+                    seen.add(t)
+                    out.append(t)
+                    if len(out) >= cap:
+                        return
+
+        if s in self.syllable_set:
+            # single syllable: prefer single chars, then words
+            chars = self.chars.get(s)
+            if chars:
+                add([t for t, _ in chars])
+            w = self.words.get(s)
+            if w:
+                add([t for t, _ in w])
+            if len(out) < cap:
+                add(self._word_prefix(s, cap))
+        else:
+            add(self._word_prefix(s, cap))
+            if not out:
+                chars = self.chars.get(s)
+                if chars:
+                    add([t for t, _ in chars])
+                else:
+                    syl = self._longest_syllable_prefix(s)
+                    if syl:
+                        add([t for t, _ in self.chars.get(syl, ())])
+        return out[:cap]
+
+    def reading(self, text):
+        """Pinyin reading of a candidate (for auxiliary display)."""
+        py = self.word2py.get(text)
+        if py:
+            return py
+        syls = self.char2py.get(text)
+        if syls:
+            return '/'.join(syls[:2])
+        return None
+
+    def _word_prefix(self, pfx, cap):
+        if len(pfx) <= 2:
+            res = self.top.get(pfx)
+            return res[:cap] if res else []
+        cached = self._cache.get(pfx)
+        if cached is not None:
+            return cached[:cap]
+        lo = bisect_left(self.wkeys, pfx)
+        hi = bisect_left(self.wkeys, pfx + _GT)
+        best = {}
+        for key in self.wkeys[lo:hi]:
+            for t, w in self.words[key]:
+                if t not in best or w > best[t]:
+                    best[t] = w
+        res = [t for t, _ in heapq.nlargest(cap * 2, best.items(), key=lambda kv: kv[1])]
+        if len(self._cache) > 4096:
+            self._cache.clear()
+        self._cache[pfx] = res
+        return res[:cap]
+
+    def _longest_syllable_prefix(self, s):
+        for n in range(min(6, len(s)), 0, -1):
+            if s[:n] in self.syllable_set:
+                return s[:n]
+        return None

@@ -1,0 +1,373 @@
+"""Wubi-Pinyin mixed input engine (IBus.Engine implementation).
+
+Input model
+-----------
+- Chinese mode is the default. Lowercase letters build a code buffer.
+- Candidates = Wubi 86 prefix matches first, then pinyin matches (deduped),
+  so Wubi dominates while pinyin seamlessly covers unknown characters.
+- An apostrophe (') switches the buffer to pinyin-only lookup
+  (e.g. xi'an -> 西安).
+
+Key bindings (Chinese mode)
+---------------------------
+- Shift (tap)          toggle Chinese/English mode
+- Ctrl+period          toggle Chinese/English punctuation
+- Ctrl+Shift+M         toggle fullwidth/halfwidth output
+- Ctrl+Alt+V           toggle voice input (via wbpinyin voice daemon)
+- Space / Enter        commit current candidate, or raw buffer if none
+- 1-9                  pick candidate on the current page
+- Backspace / Escape   delete / clear buffer
+- PageUp/PageDown, -, =, [, ]   page candidates
+- Up/Down, Left/Right  move candidate cursor
+"""
+
+import time
+
+from gi.repository import GLib, IBus
+
+from .dicts import PinyinDict, WubiDict
+from .ipc import DAEMON_SOCK, unix_call
+
+# keyvals (verified against IBus 1.5 introspection)
+_K_A = 97
+_K_Z = 122
+_K_V = 118
+_K_M_SHIFTED = 77  # 'M' arrives as uppercase keyval when Shift is held
+_K_SPACE = 32
+_K_RETURN, _K_KP_ENTER = 65293, 65421
+_K_ESCAPE, _K_BACKSPACE, _K_TAB = 65307, 65288, 65289
+_K_PAGE_UP, _K_PAGE_DOWN = 65365, 65366
+_K_KP_PAGE_UP, _K_KP_PAGE_DOWN = 65434, 65435
+_K_UP, _K_DOWN, _K_LEFT, _K_RIGHT = 65362, 65364, 65361, 65363
+_K_PERIOD, _K_MINUS, _K_EQUAL = 46, 45, 61
+_K_BRACKET_LEFT, _K_BRACKET_RIGHT = 91, 93
+_K_APOSTROPHE = 39
+_K_SHIFT_L, _K_SHIFT_R = 65505, 65506
+
+_M_SHIFT = IBus.ModifierType.SHIFT_MASK
+_M_CTRL = IBus.ModifierType.CONTROL_MASK
+_M_ALT = IBus.ModifierType.MOD1_MASK
+_M_RELEASE = IBus.ModifierType.RELEASE_MASK
+
+_PAGE_SIZE = 9
+_CAND_CAP = 20
+_SHIFT_TAP_SECONDS = 0.3
+
+# ASCII punctuation -> Chinese; quotes are pairs handled with state
+PUNCT_MAP = {
+    ',': '，',
+    '.': '。',
+    '/': '、',
+    ';': '；',
+    '?': '？',
+    '!': '！',
+    ':': '：',
+    '<': '《',
+    '>': '》',
+    '(': '（',
+    ')': '）',
+    '[': '【',
+    ']': '】',
+    '~': '～',
+    '"': '\u201c',
+    "'": '\u2018',
+}
+QUOTE_OPEN = {'"': '\u201c', "'": '\u2018'}
+QUOTE_CLOSE = {'"': '\u201d', "'": '\u2019'}
+
+_dicts = None
+
+
+def get_dicts():
+    """Process-wide singleton dictionary holder."""
+    global _dicts
+    if _dicts is None:
+        _dicts = (WubiDict(), PinyinDict())
+    return _dicts
+
+
+def to_fullwidth(text):
+    out = []
+    for ch in text:
+        o = ord(ch)
+        if 0x21 <= o <= 0x7E:
+            out.append(chr(o - 0x20 + 0xFF00))
+        elif ch == ' ':
+            out.append('\u3000')
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+class WbpinyinEngine(IBus.Engine):
+    __gtype_name__ = 'WbpinyinEngine'
+
+    # latest engine instance with focus; used by voice text injection
+    current = None
+
+    def __init__(self):
+        super().__init__()
+        self._buffer = ''
+        self._candidates = []
+        self._cn_mode = True
+        self._cn_punct = True
+        self._fullwidth = False
+        self._quote_open = {'"': True, "'": True}
+        self._lookup = IBus.LookupTable.new(_PAGE_SIZE, 0, True, True)
+        self._shift_time = 0.0
+        self._shift_tap = False
+        self._wubi, self._pinyin = get_dicts()
+
+    # ------------------------------------------------------------------ keys
+
+    def do_process_key_event(self, keyval, keycode, state):
+        is_press = (state & _M_RELEASE) == 0
+        ctrl = bool(state & _M_CTRL)
+        alt = bool(state & _M_ALT)
+        shift = bool(state & _M_SHIFT)
+
+        # Shift tap -> toggle CN/EN (press+release without other keys)
+        if keyval in (_K_SHIFT_L, _K_SHIFT_R):
+            if is_press:
+                self._shift_time = time.monotonic()
+                self._shift_tap = True
+            elif self._shift_tap and time.monotonic() - self._shift_time < _SHIFT_TAP_SECONDS:
+                self._toggle_cn_en()
+            self._shift_tap = False
+            return True
+        if not is_press:
+            return False
+        self._shift_tap = False
+
+        # voice input (works in both CN/EN modes)
+        if ctrl and alt and keyval == _K_V:
+            self._voice_toggle()
+            return True
+        # fullwidth toggle
+        if ctrl and shift and not alt and keyval == _K_M_SHIFTED:
+            self._toggle_fullwidth()
+            return True
+        # CN/EN punctuation toggle
+        if ctrl and not alt and not shift and keyval == _K_PERIOD:
+            self._toggle_cn_punct()
+            return True
+
+        if not self._cn_mode:
+            return False  # English mode: pass everything through
+
+        buf = self._buffer
+        # letters
+        if _K_A <= keyval <= _K_Z:
+            if shift:
+                if buf:
+                    self._commit_raw(buf)
+                return False
+            self._buffer += chr(keyval)
+            self._update()
+            return True
+        if keyval == _K_APOSTROPHE and buf:
+            self._buffer += "'"
+            self._update()
+            return True
+        if keyval == _K_TAB:
+            if buf:
+                self._commit_raw(buf)
+            return False
+
+        # commit keys
+        if keyval in (_K_SPACE, _K_RETURN, _K_KP_ENTER):
+            self._commit_current_or_raw()
+            return True
+        # number selection
+        if 49 <= keyval <= 57:
+            page = self._lookup.get_candidates_in_current_page()
+            idx = keyval - 49
+            if idx < len(page):
+                self._commit_text(_cand_text(page[idx]))
+            return True
+
+        # editing
+        if keyval == _K_BACKSPACE:
+            if buf:
+                self._buffer = buf[:-1]
+                self._update()
+                return True
+            return False
+        if keyval == _K_ESCAPE:
+            if buf or self._candidates:
+                self._buffer = ''
+                self._update()
+                return True
+            return False
+
+        # candidate navigation
+        if keyval in (_K_PAGE_UP, _K_KP_PAGE_UP, _K_MINUS, _K_BRACKET_LEFT):
+            return self._page(-1)
+        if keyval in (_K_PAGE_DOWN, _K_KP_PAGE_DOWN, _K_EQUAL, _K_BRACKET_RIGHT):
+            return self._page(1)
+        if keyval in (_K_UP, _K_LEFT):
+            return self._cursor(-1)
+        if keyval in (_K_DOWN, _K_RIGHT):
+            return self._cursor(1)
+
+        # punctuation
+        if keyval < 128:
+            ch = chr(keyval)
+            if ch in PUNCT_MAP:
+                if not self._cn_punct:
+                    return False  # English punctuation: pass through
+                if buf:
+                    self._commit_current_or_raw()
+                if ch in QUOTE_OPEN:
+                    mapped = QUOTE_OPEN[ch] if self._quote_open[ch] else QUOTE_CLOSE[ch]
+                    self._quote_open[ch] = not self._quote_open[ch]
+                else:
+                    mapped = PUNCT_MAP[ch]
+                self._commit_text(mapped)
+                return True
+
+        return False  # F-keys and unhandled combos: pass through
+
+    # ------------------------------------------------------------- actions
+
+    def _toggle_cn_en(self):
+        self._cn_mode = not self._cn_mode
+        self._buffer = ''
+        self._update()
+
+    def _toggle_cn_punct(self):
+        self._cn_punct = not self._cn_punct
+
+    def _toggle_fullwidth(self):
+        self._fullwidth = not self._fullwidth
+
+    def _voice_toggle(self):
+        resp = unix_call(DAEMON_SOCK, {'cmd': 'toggle'}, timeout=2.0)
+        state = resp.get('state', '')
+        if not state or state == 'error':
+            _log(f'voice daemon not reachable or failed: '
+                 f'{resp.get("error", state or "no response")}')
+
+    # ----------------------------------------------------------- candidates
+
+    def _compute_candidates(self):
+        buf = self._buffer
+        if not buf:
+            return []
+        out = []
+        seen = set()
+        if "'" not in buf:
+            for t in self._wubi.lookup(buf, 10):
+                if t not in seen:
+                    seen.add(t)
+                    out.append(t)
+        py = buf.replace("'", '')
+        if py:
+            for t in self._pinyin.lookup(py, 10):
+                if t not in seen:
+                    seen.add(t)
+                    out.append(t)
+        return out[:_CAND_CAP]
+
+    def _update(self):
+        self._candidates = self._compute_candidates()
+
+        text = IBus.Text.new_from_string(self._buffer)
+        if self._buffer:
+            attrs = IBus.AttrList()
+            attrs.append(IBus.Attribute.new(
+                IBus.AttrType.UNDERLINE, IBus.AttrUnderline.SINGLE,
+                0, len(self._buffer)))
+            text.set_attributes(attrs)
+        self.update_preedit_text(text, len(self._buffer), bool(self._buffer))
+
+        self._lookup.clear()
+        for t in self._candidates:
+            self._lookup.append_candidate(IBus.Text.new_from_string(t))
+        self._lookup.set_cursor_pos(0)
+        self.update_lookup_table(self._lookup, bool(self._candidates))
+
+        self._update_aux()
+
+    def _update_aux(self):
+        aux = ''
+        if self._candidates:
+            pos = self._lookup.get_cursor_pos()
+            if 0 <= pos < len(self._candidates):
+                aux = self._pinyin.reading(self._candidates[pos]) or ''
+        self.update_auxiliary_text(IBus.Text.new_from_string(aux), bool(aux))
+
+    def _commit_current_or_raw(self):
+        if self._candidates:
+            cand = self._lookup.get_current_candidate()
+            if cand is not None:
+                self._commit_text(_cand_text(cand))
+                return
+        self._commit_raw(self._buffer)
+
+    def _commit_text(self, text):
+        if self._fullwidth:
+            text = to_fullwidth(text)
+        self.commit_text(IBus.Text.new_from_string(text))
+        self._buffer = ''
+        self._update()
+
+    def _commit_raw(self, text):
+        self._commit_text(text)
+
+    def _page(self, direction):
+        ok = self._lookup.page_up() if direction < 0 else self._lookup.page_down()
+        if ok:
+            if direction < 0:
+                self.page_up_lookup_table()
+            else:
+                self.page_down_lookup_table()
+            self._update_aux()
+            return True
+        return False
+
+    def _cursor(self, direction):
+        ok = self._lookup.cursor_up() if direction < 0 else self._lookup.cursor_down()
+        if ok:
+            if direction < 0:
+                self.cursor_up_lookup_table()
+            else:
+                self.cursor_down_lookup_table()
+            self._update_aux()
+            return True
+        return False
+
+    # -------------------------------------------------------------- hooks
+
+    def do_focus_in(self):
+        WbpinyinEngine.current = self
+
+    def do_focus_out(self):
+        if self._buffer or self._candidates:
+            self._buffer = ''
+            self._update()
+
+    def do_reset(self):
+        self._buffer = ''
+        self._candidates = []
+        self._update()
+        if WbpinyinEngine.current is self:
+            WbpinyinEngine.current = None
+
+    def do_disable(self):
+        self._buffer = ''
+        self._update()
+        if WbpinyinEngine.current is self:
+            WbpinyinEngine.current = None
+
+
+def _cand_text(cand):
+    """Candidate object -> text (IBus.Text from GI; .text on old bindings)."""
+    if hasattr(cand, 'get_text'):
+        return cand.get_text()
+    return cand.text
+
+
+def _log(msg):
+    import sys
+    print(f'[wbpinyin] {msg}', file=sys.stderr, flush=True)

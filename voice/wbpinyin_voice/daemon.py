@@ -1,0 +1,251 @@
+"""wbpinyin voice daemon.
+
+Flow: Toggle (CLI / engine hotkey) -> record from the default mic
+-> auto-stop on silence -> whisper-server (local, GPU) -> inject the text
+into the focused application through the wbpinyin IBus engine.
+
+If the engine is not the active input method, the daemon temporarily
+activates it, commits the text and restores the previous engine.
+
+Endpoints: unix socket daemon.sock (JSON lines): toggle / status / transcribe.
+Outgoing: engine.sock insert (see wbpinyin_voice.ipc).
+"""
+
+import math
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import wave
+
+from gi.repository import GLib
+
+from . import config
+from .asr import Asr, AsrError
+from .ipc import DAEMON_SOCK, ENGINE_SOCK, UnixLineServer, unix_call
+from .recorder import Recorder
+
+_LOG_DOMAIN = 'wbpinyin-voice'
+
+
+def _log(msg, level=GLib.LogLevelFlags.LEVEL_INFO):
+    # journald captures the daemon's stderr
+    print(f'[{_LOG_DOMAIN}] {msg}', file=sys.stderr, flush=True)
+
+
+def _make_beep(path, freq, ms=80, volume=0.35):
+    rate = 48000
+    n = int(rate * ms / 1000)
+    frames = bytearray()
+    for i in range(n):
+        env = min(1.0, i / 240, (n - i) / 240)
+        val = int(volume * env * 32767 * math.sin(2 * math.pi * freq * i / rate))
+        frames += int(val).to_bytes(2, 'little', signed=True)
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
+class VoiceDaemon:
+    def __init__(self):
+        self.cfg = config.load()
+        self.asr = Asr(self.cfg, log=_log)
+        self.state = 'idle'  # idle | recording | stopping | transcribing
+        self.last_error = ''
+        self._lock = threading.Lock()
+        self.recorder = Recorder(self.cfg, self._on_recording_complete)
+        self._beeps = self._prepare_beeps()
+        self.ipc = UnixLineServer(DAEMON_SOCK, self._on_ipc)
+
+    # -- setup ------------------------------------------------------------
+
+    def _prepare_beeps(self):
+        if not self.cfg.get('beep', True):
+            return {}
+        cache = os.path.join(
+            os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')),
+            'wbpinyin')
+        os.makedirs(cache, exist_ok=True)
+        try:
+            start = os.path.join(cache, 'beep-start.wav')
+            stop = os.path.join(cache, 'beep-stop.wav')
+            if not os.path.exists(start):
+                _make_beep(start, 880)
+            if not os.path.exists(stop):
+                _make_beep(stop, 587)
+            return {'start': start, 'stop': stop}
+        except OSError as e:
+            _log(f'beep preparation failed: {e}',
+                 GLib.LogLevelFlags.LEVEL_WARNING)
+            return {}
+
+    def _play(self, name):
+        path = self._beeps.get(name)
+        if not path:
+            return
+        try:
+            subprocess.Popen(['pw-play', path], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+    def warm_asr(self):
+        """Preload the model in the background at service start."""
+        threading.Thread(target=self.asr.ensure_server, daemon=True).start()
+
+    # -- main ---------------------------------------------------------------
+
+    def run(self):
+        # refuse to double-start (a stale daemon would own the socket)
+        probe = unix_call(DAEMON_SOCK, {'cmd': 'status'}, timeout=1.0)
+        if probe.get('state'):
+            _log('another voice daemon is already running; exiting')
+            sys.exit(0)
+        self.ipc.start()
+        signal.signal(signal.SIGTERM, self._on_term)
+        signal.signal(signal.SIGINT, self._on_term)
+        self.warm_asr()
+        _log('daemon started')
+        GLib.MainLoop().run()
+
+    def _on_term(self, signum, frame):
+        _log('terminating')
+        self.asr.stop_server()
+        os._exit(0)
+
+    def _on_ipc(self, sock, obj):
+        cmd = obj.get('cmd')
+        if cmd == 'toggle':
+            return {'state': self.toggle()}
+        if cmd == 'status':
+            return {'state': self.state, 'error': self.last_error}
+        if cmd == 'transcribe':
+            path = obj.get('path', '')
+            try:
+                return {'text': self.asr.transcribe_file(path)}
+            except (AsrError, OSError) as e:
+                self.last_error = str(e)
+                return {'text': '', 'error': str(e)}
+        return {'error': f'unknown command: {cmd}'}
+
+    # -- state machine ------------------------------------------------------
+
+    def toggle(self):
+        with self._lock:
+            if self.state == 'idle':
+                if not self.recorder.start():
+                    self.last_error = 'recorder failed to start'
+                    return 'error'
+                self.state = 'recording'
+                self.last_error = ''
+                self._play('start')
+                _log('recording started')
+                return 'recording'
+            if self.state == 'recording':
+                self.recorder.stop()
+                self.state = 'stopping'
+                self._play('stop')
+                _log('recording stopped by user')
+                return 'stopping'
+            return self.state  # busy: ignore
+
+    def _on_recording_complete(self, wav, reason):
+        # runs on the recorder thread
+        _log(f'recording ended ({reason}, {len(wav)} bytes)')
+        if len(wav) <= 44 + 2000:  # WAV header + almost no audio
+            with self._lock:
+                self.state = 'idle'
+            return
+        with self._lock:
+            self.state = 'transcribing'
+        threading.Thread(target=self._finalize, args=(wav,), daemon=True).start()
+
+    def _finalize(self, wav):
+        try:
+            text = self.asr.transcribe(wav)
+            if text:
+                self._insert(text)
+            else:
+                self.last_error = 'no speech recognized'
+                _log('empty transcript', GLib.LogLevelFlags.LEVEL_WARNING)
+        except AsrError as e:
+            self.last_error = str(e)
+            _log(str(e), GLib.LogLevelFlags.LEVEL_ERROR)
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f'unexpected: {e}'
+            _log(f'transcription pipeline failed: {e}',
+                 GLib.LogLevelFlags.LEVEL_ERROR)
+        finally:
+            with self._lock:
+                self.state = 'idle'
+
+    # -- text injection -----------------------------------------------------
+
+    def _insert(self, text):
+        _log(f'inserting: {text[:60]}')
+        if self._engine_insert(text):
+            return True
+        return self._insert_via_engine_switch(text)
+
+    def _engine_insert(self, text):
+        resp = unix_call(ENGINE_SOCK, {'cmd': 'insert', 'text': text},
+                         timeout=3.0)
+        return bool(resp.get('ok'))
+
+    def _insert_via_engine_switch(self, text):
+        """Engine not focused: activate it briefly, commit, restore."""
+        eng = self.cfg.get('engine_name', 'wbpinyin')
+        prev = self._current_engine()
+        if prev is None:
+            self.last_error = 'cannot query current ibus engine'
+            return False
+        if prev != eng:
+            self._set_engine(eng)
+            if not self._wait_engine(eng, 3.0):
+                self.last_error = f'engine {eng} did not activate'
+                self._set_engine(prev)
+                return False
+            time.sleep(0.15)
+        ok = self._engine_insert(text)
+        if not ok:
+            self.last_error = 'engine committed nothing'
+        if prev != eng:
+            self._set_engine(prev)
+        return ok
+
+    def _current_engine(self):
+        try:
+            out = subprocess.run(['ibus', 'engine'], capture_output=True,
+                                 text=True, timeout=3)
+            name = out.stdout.strip().splitlines()[-1].strip() \
+                if out.stdout.strip() else ''
+            return name or None
+        except (subprocess.SubprocessError, OSError, IndexError):
+            return None
+
+    def _set_engine(self, name):
+        try:
+            subprocess.run(['ibus', 'engine', name], capture_output=True,
+                           timeout=3)
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+    def _wait_engine(self, name, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._current_engine() == name:
+                return True
+            time.sleep(0.1)
+        return False
+
+
+def main():
+    VoiceDaemon().run()
+
+
+if __name__ == '__main__':
+    main()
