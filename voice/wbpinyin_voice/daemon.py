@@ -28,6 +28,9 @@ from .ipc import DAEMON_SOCK, ENGINE_SOCK, UnixLineServer, unix_call
 from .recorder import Recorder
 
 _LOG_DOMAIN = 'wbpinyin-voice'
+# one physical Ctrl+Alt+V press can arrive twice (GNOME global shortcut and
+# the engine's in-process handler); collapse near-simultaneous duplicates
+_TOGGLE_DEBOUNCE_SECONDS = 0.3
 
 
 def _log(msg, level=GLib.LogLevelFlags.LEVEL_INFO):
@@ -56,6 +59,7 @@ class VoiceDaemon:
         self.asr = Asr(self.cfg, log=_log)
         self.state = 'idle'  # idle | recording | stopping | transcribing
         self.last_error = ''
+        self._last_toggle = 0.0
         self._lock = threading.Lock()
         self.recorder = Recorder(self.cfg, self._on_recording_complete)
         self._beeps = self._prepare_beeps()
@@ -136,6 +140,11 @@ class VoiceDaemon:
 
     def toggle(self):
         with self._lock:
+            now = time.monotonic()
+            if now - self._last_toggle < _TOGGLE_DEBOUNCE_SECONDS:
+                _log(f'duplicate toggle ignored (state={self.state})')
+                return self.state
+            self._last_toggle = now
             if self.state == 'idle':
                 if not self.recorder.start():
                     self.last_error = 'recorder failed to start'

@@ -47,6 +47,7 @@ _K_SHIFT_L, _K_SHIFT_R = 65505, 65506
 _M_SHIFT = IBus.ModifierType.SHIFT_MASK
 _M_CTRL = IBus.ModifierType.CONTROL_MASK
 _M_ALT = IBus.ModifierType.MOD1_MASK
+_M_SUPER = IBus.ModifierType.SUPER_MASK
 _M_RELEASE = IBus.ModifierType.RELEASE_MASK
 
 _PAGE_SIZE = 9
@@ -131,9 +132,11 @@ class WbpinyinEngine(IBus.Engine):
             if is_press:
                 self._shift_time = time.monotonic()
                 self._shift_tap = True
-            elif self._shift_tap and time.monotonic() - self._shift_time < _SHIFT_TAP_SECONDS:
-                self._toggle_cn_en()
-            self._shift_tap = False
+            else:
+                if self._shift_tap and \
+                        time.monotonic() - self._shift_time < _SHIFT_TAP_SECONDS:
+                    self._toggle_cn_en()
+                self._shift_tap = False
             return True
         if not is_press:
             return False
@@ -152,16 +155,20 @@ class WbpinyinEngine(IBus.Engine):
             self._toggle_cn_punct()
             return True
 
+        # unhandled modifier combos (Ctrl+C, Alt+Tab, Super+...) belong to
+        # the application: pass them through (engine combos checked above)
+        if ctrl or alt or (state & _M_SUPER):
+            return False
+
         if not self._cn_mode:
             return False  # English mode: pass everything through
 
         buf = self._buffer
+        # uppercase letters (Shift+letter, CapsLock): pass through
+        if 65 <= keyval <= 90:
+            return False
         # letters
         if _K_A <= keyval <= _K_Z:
-            if shift:
-                if buf:
-                    self._commit_raw(buf)
-                return False
             self._buffer += chr(keyval)
             self._update()
             return True
@@ -174,19 +181,24 @@ class WbpinyinEngine(IBus.Engine):
                 self._commit_raw(buf)
             return False
 
-        # commit keys
+        # commit keys: only while composing, otherwise pass through so the
+        # application receives its normal space/Enter behaviour
         if keyval in (_K_SPACE, _K_RETURN, _K_KP_ENTER):
-            self._commit_current_or_raw()
-            return True
-        # number selection (1-9 pick within the current page)
+            if buf:
+                self._commit_current_or_raw()
+                return True
+            return False
+        # number selection while composing (1-9 pick within current page);
+        # an idle buffer must pass digits through to the application
         if 49 <= keyval <= 57:
-            idx = keyval - 49
-            page_size = self._lookup.get_page_size()
-            base = (self._lookup.get_cursor_pos() // page_size) * page_size
-            pos = base + idx
-            if pos < len(self._candidates):
-                self._commit_text(self._candidates[pos])
-            return True
+            if buf and self._candidates:
+                idx = keyval - 49
+                page_size = self._lookup.get_page_size()
+                base = (self._lookup.get_cursor_pos() // page_size) * page_size
+                pos = base + idx
+                if pos < len(self._candidates):
+                    self._commit_text(self._candidates[pos])
+                return True
 
         # editing
         if keyval == _K_BACKSPACE:
@@ -265,7 +277,7 @@ class WbpinyinEngine(IBus.Engine):
                     out.append(t)
         py = buf.replace("'", '')
         if py:
-            for t in self._pinyin.lookup(py, 10):
+            for t in self._pinyin.lookup(py, 10, prefer_words=("'" in buf)):
                 if t not in seen:
                     seen.add(t)
                     out.append(t)

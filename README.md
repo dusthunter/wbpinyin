@@ -3,8 +3,8 @@
 面向 Linux（GNOME/Wayland，ibus）的主力输入法：
 
 - **五笔 86 + 拼音混输**：默认五笔取码，不会打的字直接拼拼音，无需切换模式；
-  支持 `xi'an` 式隔音符。词库为微软五笔 86 全码表（53 万条，含词组）+
-  Rime 拼音词库（6 万词/1.7 万单字），词频排序。
+  支持 `xi'an` 式隔音符。词库为极点五笔86词库（13.6万条，极爽词库词频，
+  候选顺序与极点五笔一致：一级简码字单键首位）+ Rime 拼音词库（6万词/1.7万单字）。
 - **中英文 / 标点 / 全角半角** 快捷键切换（Shift、Ctrl+.、Ctrl+Shift+M）。
 - **语音输入**：Ctrl+Alt+V 全局热键，PipeWire 录音，whisper.cpp
   large-v3-turbo 本地 GPU 推理（RTX 3060 上短句约 1 秒），识别结果直接上屏。
@@ -84,9 +84,9 @@ third_party/                  # whisper.cpp + 模型（gitignore）
 
 ## 词库源
 
-- 五笔 86：微软五笔码表（`data/wubi86ms.txt`，来自
-  [undus5/rime-wubi86s](https://github.com/undus5/rime-wubi86s)，UTF-16 文本，
-  53 万条含词组）
+- 五笔 86：极点五笔86词库（`data/wubi-jidian86.db`，取自本机
+  ibus-table-wubi 包的 phrases 表：tabkeys/phrase/freq，13.6万条含词组，
+  极爽词库词频）
 - 拼音：[rime-pinyin-simp](https://github.com/rime/rime-pinyin-simp) /
   KyleBing 整理版（`data/pinyin_simp.dict.yaml`，10 万条带词频）
 

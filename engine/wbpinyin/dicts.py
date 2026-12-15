@@ -71,8 +71,12 @@ class PinyinDict:
         self.char2py = d['char2py']    # char -> [syllables]
         self._cache = {}
 
-    def lookup(self, s, cap=12):
-        """Ordered candidate texts for a pinyin string (a-z, no tones)."""
+    def lookup(self, s, cap=12, prefer_words=False):
+        """Ordered candidate texts for a pinyin string (a-z, no tones).
+
+        prefer_words: syllable boundaries were given explicitly (apostrophe),
+        so word candidates outrank single chars (xi'an -> 西安).
+        """
         if not s or len(s) > 12 or not s.isalpha() or not s.islower():
             return []
         out = []
@@ -86,7 +90,23 @@ class PinyinDict:
                     if len(out) >= cap:
                         return
 
-        if s in self.syllable_set:
+        if prefer_words:
+            # explicit syllable boundary (apostrophe): words whose pinyin is
+            # exactly these syllables lead (xi'an -> 西安); prefix expansion
+            # and single chars only fill the remaining slots
+            w = self.words.get(s)
+            if w:
+                add([t for t, _ in w])
+            add(self._word_prefix(s, cap))
+            if len(out) < cap:
+                chars = self.chars.get(s)
+                if chars:
+                    add([t for t, _ in chars])
+                else:
+                    syl = self._longest_syllable_prefix(s)
+                    if syl:
+                        add([t for t, _ in self.chars.get(syl, ())])
+        elif s in self.syllable_set:
             # single syllable: prefer single chars, then words
             chars = self.chars.get(s)
             if chars:

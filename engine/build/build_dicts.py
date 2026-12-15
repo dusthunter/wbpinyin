@@ -2,8 +2,8 @@
 """Build wbpinyin dictionary data from source dictionaries.
 
 Inputs (default: <repo>/data):
-  wubi86ms.txt           Microsoft Wubi 86 table, UTF-16LE, "code<TAB>text"
-  pinyin_simp.dict.yaml  Rime pinyin dict, "text<TAB>syllables<TAB>weight"
+  wubi-jidian86.db      Jidian 86 ibus-table db (phrases: code/text/freq)
+  pinyin_simp.dict.yaml Rime pinyin dict, "text<TAB>syllables<TAB>weight"
 
 Outputs (default: <repo>/engine/wbpinyin/dictdata):
   wubi.dat    pickle: codes/texts/weights parallel arrays + top-N prefix cache
@@ -154,49 +154,38 @@ def _prefix_pairs(py_words, wkeys, pfx):
     return pairs
 
 
-def build_wubi(src_path, text_weight, out_path):
-    # detect UTF-16 (BOM) vs UTF-8
-    with open(src_path, 'rb') as f:
-        head = f.read(2)
-    encoding = 'utf-16' if head in (b'\xff\xfe', b'\xfe\xff') else 'utf-8'
+def build_wubi_jidian(db_path, out_path):
+    """Build the Wubi dictionary from the Jidian 86 ibus-table database.
 
+    The phrases table (tabkeys, phrase, freq) is the reference dictionary:
+    standard 86 codes ordered by Jidian (极爽词库) frequencies, so candidate
+    ranking matches the user's daily IME. The 25 single-key 简码 entries
+    carry billion-scale frequencies and naturally rank first.
+    """
+    import sqlite3
+    db = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
     entries = {}  # (code, text) -> weight
     total = skipped = 0
-    with open(src_path, encoding=encoding) as f:
-        first = True
-        for line in f:
-            line = line.rstrip('\r\n')
-            if first:
-                line = line.lstrip('\ufeff')
-                first = False
-            if not line:
-                continue
-            parts = line.split('\t')
-            if len(parts) < 2:
-                parts = line.split(None, 1)
-            if len(parts) < 2:
-                continue
-            code, text = parts[0].strip(), parts[1].strip()
-            total += 1
-            if len(code) < 1 or len(code) > 4 or not code.islower() or not code.isalpha():
-                skipped += 1
-                continue
-            if not CJK_RE.match(text):
-                skipped += 1
-                continue
-            weight = text_weight.get(text)
-            if weight is None:
-                # estimate from constituent single chars; unknown phrases are
-                # mostly auto-generated junk in the source table, so discount
-                # the sum heavily to keep real words and frequent chars on top
-                if len(text) == 1:
-                    weight = 5
-                else:
-                    weight = sum(text_weight.get(c, 5) for c in text) // 1000
-            key = (code, text)
-            if key not in entries or weight > entries[key]:
-                entries[key] = weight
+    for tabkeys, phrase, freq in db.execute(
+            'SELECT tabkeys, phrase, freq FROM phrases'):
+        total += 1
+        code = (tabkeys or '').strip()
+        text = (phrase or '').strip()
+        if len(code) < 1 or len(code) > 4 or not code.islower() or not code.isalpha():
+            skipped += 1
+            continue
+        if not CJK_RE.match(text):
+            skipped += 1
+            continue
+        weight = int(freq or 0) or 5
+        key = (code, text)
+        if key not in entries or weight > entries[key]:
+            entries[key] = weight
+    db.close()
+    return _finish_wubi(entries, out_path, total, skipped)
 
+
+def _finish_wubi(entries, out_path, total, skipped):
     # parallel arrays sorted by code
     items = sorted(entries.items(), key=lambda kv: (kv[0][0], -kv[1]))
     codes = [k[0] for k, _ in items]
@@ -212,14 +201,22 @@ def build_wubi(src_path, text_weight, out_path):
         if hi <= lo:
             continue
         best = {}
+        exact = None
         for i in range(lo, hi):
             code = codes[i]
             score = weights[i] * (2 if len(code) == len(pfx) else 1)
             text = texts[i]
             if text not in best or score > best[text]:
                 best[text] = score
+            if len(pfx) == 1 and code == pfx:
+                exact = text
         pairs = [(s, t) for t, s in best.items()]
-        top[pfx] = [t for _, t in heapq.nlargest(TOP_N, pairs)]
+        ranked = [t for _, t in heapq.nlargest(TOP_N, pairs)]
+        if exact and (not ranked or ranked[0] != exact):
+            # 简码优先: for single-key input the 一级简码 character leads,
+            # matching Wubi IME convention (and the user's muscle memory)
+            ranked = [exact] + [t for t in ranked if t != exact]
+        top[pfx] = ranked
 
     data = {
         'codes': codes,
@@ -246,7 +243,7 @@ def main():
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
-    wubi_src = os.path.join(args.data, 'wubi86ms.txt')
+    wubi_src = os.path.join(args.data, 'wubi-jidian86.db')
     pinyin_src = os.path.join(args.data, 'pinyin_simp.dict.yaml')
     for p in (wubi_src, pinyin_src):
         if not os.path.exists(p):
@@ -256,13 +253,13 @@ def main():
     src = load_pinyin_simp(pinyin_src)
     print('building pinyin.dat ...')
     stats_py = build_pinyin(src, os.path.join(args.out, 'pinyin.dat'))
-    print('building wubi.dat ...')
-    stats_wb = build_wubi(wubi_src, src['text_weight'], os.path.join(args.out, 'wubi.dat'))
+    print('building wubi.dat (jidian 86) ...')
+    stats_wb = build_wubi_jidian(wubi_src, os.path.join(args.out, 'wubi.dat'))
 
     print('\n--- pinyin ---')
     for k, v in stats_py.items():
         print(f'  {k}: {v}')
-    print('--- wubi86 ---')
+    print('--- wubi86 (jidian) ---')
     for k, v in stats_wb.items():
         print(f'  {k}: {v}')
     print(f'output: {args.out}')

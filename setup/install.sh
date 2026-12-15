@@ -37,7 +37,8 @@ if [ ! -f "$ROOT/engine/wbpinyin/dictdata/wubi.dat" ] || \
     python3 "$ROOT/engine/build/build_dicts.py"
 fi
 python3 "$ROOT/engine/tests/test_dicts.py" >/dev/null || die "dictionary tests failed"
-echo "dictionaries OK"
+python3 "$ROOT/engine/tests/test_engine.py" >/dev/null || die "engine tests failed"
+echo "dictionaries + engine tests OK"
 
 # ------------------------------------------------------------------ files
 say "installing files to $LIBDIR"
@@ -102,7 +103,8 @@ if [ "$VOICE_OK" = 1 ]; then
     mkdir -p "$HOME/.config/systemd/user"
     cp "$ROOT/setup/wbpinyin-voice.service" "$SERVICE_DST"
     systemctl --user daemon-reload
-    systemctl --user enable --now wbpinyin-voice.service
+    systemctl --user enable wbpinyin-voice.service
+    systemctl --user restart wbpinyin-voice.service
     sleep 1
     systemctl --user is-active wbpinyin-voice.service >/dev/null \
         && echo "voice daemon active" \

@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Engine key-sequence regression tests (no ibus session required).
+
+Simulates complete key flows through WbpinyinEngine.do_process_key_event,
+the exact entry point ibus-daemon calls. Covers commit/passthrough
+semantics, candidate selection, navigation, toggles and modifier handling.
+
+Run: python3 engine/tests/test_engine.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+
+import gi  # noqa: E402
+gi.require_version('IBus', '1.0')
+from gi.repository import IBus  # noqa: E402
+
+from wbpinyin import engine as eng  # noqa: E402
+
+FAILURES = []
+CTRL = IBus.ModifierType.CONTROL_MASK
+ALT = IBus.ModifierType.MOD1_MASK
+SHIFT = IBus.ModifierType.SHIFT_MASK
+SUPER = IBus.ModifierType.SUPER_MASK
+RELEASE = IBus.ModifierType.RELEASE_MASK
+
+
+def check(name, cond, detail=''):
+    status = 'PASS' if cond else 'FAIL'
+    print(f'[{status}] {name}' + (f'  ({detail})' if detail and not cond else ''))
+    if not cond:
+        FAILURES.append(name)
+
+
+class TestEngine(eng.WbpinyinEngine):
+    """Engine with UI/bus side effects captured instead of performed."""
+
+    def __init__(self):
+        super().__init__()
+        self.committed = []
+        self.voice_calls = 0
+
+    def commit_text(self, text):
+        self.committed.append(text.get_text())
+
+    def update_preedit_text(self, *args):
+        pass
+
+    def update_lookup_table(self, *args):
+        pass
+
+    def update_auxiliary_text(self, *args):
+        pass
+
+    def _voice_toggle(self):
+        self.voice_calls += 1
+
+    # -- key simulation helpers
+    def press(self, keyval, state=0):
+        return self.do_process_key_event(keyval, 0, state)
+
+    def release(self, keyval, state=0):
+        return self.do_process_key_event(keyval, 0, state | RELEASE)
+
+    def type_str(self, s):
+        for ch in s:
+            self.press(ord(ch))
+
+
+def fresh():
+    return TestEngine()
+
+
+def main():
+    # ---- wubi commit paths
+    e = fresh()
+    e.type_str('q')
+    check('wubi: q candidates', e._candidates[0] == '我', str(e._candidates[:3]))
+    e.press(eng._K_SPACE)
+    check('wubi: q+space commits 我', e.committed == ['我'], str(e.committed))
+
+    e = fresh()
+    e.type_str('r')
+    e.press(eng._K_RETURN)
+    check('wubi: r+Enter commits 的', e.committed == ['的'], str(e.committed))
+
+    e = fresh()
+    e.type_str('k')
+    e.press(eng._K_KP_ENTER)
+    check('wubi: k+KP_Enter commits 中', e.committed == ['中'], str(e.committed))
+
+    # ---- number selection (while composing)
+    e = fresh()
+    e.type_str('q')
+    first = e._candidates[0]
+    e.press(49)  # '1'
+    check('number: q+1 picks first', e.committed == [first], str(e.committed))
+
+    e = fresh()
+    e.type_str('q')
+    second = e._candidates[1]
+    e.press(50)  # '2'
+    check('number: q+2 picks second', e.committed == [second], str(e.committed))
+
+    # ---- pinyin paths
+    e = fresh()
+    e.type_str('zhongguo')
+    e.press(eng._K_SPACE)
+    check('pinyin: zhongguo+space commits 中国', e.committed == ['中国'],
+          str(e.committed))
+
+    e = fresh()
+    e.type_str('zhonggu')  # mid-typing prefix
+    check('pinyin: incremental prefix has 中国', '中国' in e._candidates,
+          str(e._candidates[:5]))
+    e.press(eng._K_SPACE)
+    check('pinyin: prefix+space commits 中国', e.committed == ['中国'],
+          str(e.committed))
+
+    e = fresh()
+    e.type_str("xi'an")
+    check("apostrophe: xi'an yields 西安", '西安' in e._candidates,
+          str(e._candidates[:6]))
+
+    # ---- idle-state passthrough (regression: Enter/digit swallowing)
+    e = fresh()
+    handled = e.press(eng._K_RETURN)
+    check('idle: Enter passes through', handled is False and not e.committed,
+          f'handled={handled} committed={e.committed}')
+
+    e = fresh()
+    handled = e.press(eng._K_SPACE)
+    check('idle: Space passes through', handled is False and not e.committed,
+          f'handled={handled} committed={e.committed}')
+
+    e = fresh()
+    handled = e.press(51)  # '3'
+    check('idle: digit passes through', handled is False and not e.committed,
+          f'handled={handled} committed={e.committed}')
+
+    e = fresh()
+    e.type_str('jjjjjjjjjj')  # 10 letters: no candidates at all
+    check('no-candidates buffer is empty', e._candidates == [],
+          str(e._candidates))
+    handled = e.press(51)  # '3'
+    check('no-candidates: digit passes through',
+          handled is False and not e.committed)
+    handled = e.press(eng._K_SPACE)
+    check('no-candidates: space commits raw buffer',
+          handled is True and e.committed == ['jjjjjjjjjj'], str(e.committed))
+
+    # ---- CN/EN mode toggle (Shift tap)
+    e = fresh()
+    e.press(eng._K_SHIFT_L)
+    e.release(eng._K_SHIFT_L)
+    check('shift tap: enters EN mode', e._cn_mode is False)
+    handled = e.press(ord('q'))
+    check('EN mode: letters pass through', handled is False and not e._buffer)
+    e.press(eng._K_SHIFT_L)
+    e.release(eng._K_SHIFT_L)
+    check('shift tap: back to CN mode', e._cn_mode is True)
+    e.type_str('q')
+    check('CN mode restored: q composes', e._buffer == 'q')
+
+    # Shift+letter alone must NOT toggle mode (press, hold past tap window)
+    e = fresh()
+    e._shift_time = 0.0  # force "held too long"
+    e._shift_tap = True
+    e.release(eng._K_SHIFT_L)
+    check('shift held: no mode toggle', e._cn_mode is True)
+
+    # ---- punctuation
+    e = fresh()
+    e.press(ord(','))
+    check('punct: , -> ，', e.committed == ['，'], str(e.committed))
+
+    e = fresh()
+    e.press(ord('"'))
+    e.press(ord('"'))
+    check('punct: quote pairing', e.committed == ['\u201c', '\u201d'],
+          str(e.committed))
+
+    e = fresh()
+    e.type_str('q')
+    e.press(ord('.'))
+    check('punct with buffer: commits candidate then 。',
+          e.committed == ['我', '。'], str(e.committed))
+
+    e = fresh()
+    e.press(eng._K_PERIOD, CTRL)  # Ctrl+. toggles punct off
+    e.press(ord(','))
+    check('punct toggle: ASCII , passes through',
+          e._cn_punct is False and not e.committed)
+
+    # ---- fullwidth
+    check('to_fullwidth unit', eng.to_fullwidth('abc 123') == 'ａｂｃ　１２３',
+          eng.to_fullwidth('abc 123'))
+    e = fresh()
+    e.press(ord('M'), CTRL | SHIFT)  # Ctrl+Shift+M
+    check('fullwidth toggle on', e._fullwidth is True)
+    e.type_str('jjjjjjjjjj')
+    e.press(eng._K_SPACE)  # raw commit goes through fullwidth conversion
+    check('fullwidth applies to raw commit',
+          e.committed == [eng.to_fullwidth('jjjjjjjjjj')], str(e.committed))
+
+    # ---- editing keys
+    e = fresh()
+    e.type_str('qz')
+    e.press(eng._K_BACKSPACE)
+    check('backspace trims buffer', e._buffer == 'q')
+    e.press(eng._K_SPACE)
+    check('after backspace commits 我', e.committed == ['我'], str(e.committed))
+
+    e = fresh()
+    e.type_str('q')
+    e.press(eng._K_ESCAPE)
+    check('escape clears buffer', e._buffer == '' and e._candidates == [])
+    handled = e.press(eng._K_SPACE)
+    check('escape then space: passthrough', handled is False and not e.committed)
+
+    handled = fresh().press(eng._K_BACKSPACE)
+    check('idle backspace passes through', handled is False)
+
+    # ---- candidate navigation
+    e = fresh()
+    e.type_str('q')
+    n = len(e._candidates)
+    check('q has >9 candidates for paging', n > 9, str(n))
+    e.press(eng._K_PAGE_DOWN)
+    check('Page_Down moves cursor to page 2', e._lookup.get_cursor_pos() == 9,
+          str(e._lookup.get_cursor_pos()))
+    expect = e._candidates[9]
+    e.press(eng._K_SPACE)
+    check('space commits page-2 candidate', e.committed == [expect],
+          f'{e.committed} vs {expect}')
+
+    e = fresh()
+    e.type_str('q')
+    e.press(eng._K_DOWN)
+    check('Down moves cursor', e._lookup.get_cursor_pos() == 1)
+    expect = e._candidates[1]
+    e.press(eng._K_SPACE)
+    check('space commits cursor candidate', e.committed == [expect],
+          f'{e.committed} vs {expect}')
+
+    # ---- modifier handling (regression: Ctrl+C swallowing)
+    e = fresh()
+    e.type_str('q')
+    handled = e.press(ord('c'), CTRL)  # Ctrl+C while composing
+    check('Ctrl+C passes through, buffer intact',
+          handled is False and e._buffer == 'q' and not e.committed)
+    handled = e.press(ord('v'), CTRL)  # Ctrl+V
+    check('Ctrl+V passes through', handled is False and not e.committed)
+    handled = e.press(eng._K_TAB, ALT)  # Alt+Tab
+    check('Alt+Tab passes through', handled is False and not e.committed)
+    handled = e.press(eng._K_RETURN, SUPER)  # Super+Enter
+    check('Super combo passes through', handled is False and not e.committed)
+
+    # uppercase / CapsLock letter passes through, buffer intact
+    e = fresh()
+    e.type_str('q')
+    handled = e.press(ord('A'), SHIFT)
+    check('Shift+letter passes through', handled is False and e._buffer == 'q'
+          and not e.committed)
+
+    # ---- engine voice combo (mocked; never touches the real daemon)
+    e = fresh()
+    handled = e.press(ord('v'), CTRL | ALT)
+    check('Ctrl+Alt+V triggers voice, consumed',
+          handled is True and e.voice_calls == 1)
+
+    # ---- EN mode ignores composition keys
+    e = fresh()
+    e._cn_mode = False
+    handled = e.press(eng._K_SPACE)
+    check('EN mode: space passthrough', handled is False)
+    handled = e.press(51)
+    check('EN mode: digit passthrough', handled is False)
+
+    print()
+    if FAILURES:
+        print(f'{len(FAILURES)} FAILURES: {FAILURES}')
+        return 1
+    print('all engine tests passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

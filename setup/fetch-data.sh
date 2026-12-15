@@ -32,3 +32,16 @@ else
     done
     [ "$ok" = 1 ] || { echo "failed to download pinyin dictionary" >&2; exit 1; }
 fi
+
+# Wubi source: Jidian 86 table from the installed ibus-table-wubi package
+JIDIAN_SYS="/usr/share/ibus-table/tables/wubi-jidian86.db"
+if [ -f "$DATA/wubi-jidian86.db" ]; then
+    echo "wubi-jidian86.db already present"
+elif [ -f "$JIDIAN_SYS" ]; then
+    echo "copying $JIDIAN_SYS ..."
+    cp "$JIDIAN_SYS" "$DATA/wubi-jidian86.db"
+else
+    echo "ibus-table-wubi not installed; cannot obtain wubi-jidian86.db" >&2
+    echo "(apt install ibus-table-wubi, then re-run)" >&2
+    exit 1
+fi
