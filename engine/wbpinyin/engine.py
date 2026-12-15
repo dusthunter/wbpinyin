@@ -214,15 +214,19 @@ class WbpinyinEngine(IBus.Engine):
                 return True
             return False
 
-        # candidate navigation
-        if keyval in (_K_PAGE_UP, _K_KP_PAGE_UP, _K_MINUS, _K_BRACKET_LEFT):
-            return self._page(-1)
-        if keyval in (_K_PAGE_DOWN, _K_KP_PAGE_DOWN, _K_EQUAL, _K_BRACKET_RIGHT):
-            return self._page(1)
-        if keyval in (_K_UP, _K_LEFT):
-            return self._cursor(-1)
-        if keyval in (_K_DOWN, _K_RIGHT):
-            return self._cursor(1)
+        # candidate navigation: only while candidates exist. NOTE: on ibus
+        # 1.5's LookupTable, navigation calls on an EMPTY table still return
+        # True, so gating is mandatory — otherwise idle arrow/page keys get
+        # swallowed and the application's cursor can never move.
+        if self._candidates:
+            if keyval in (_K_PAGE_UP, _K_KP_PAGE_UP, _K_MINUS, _K_BRACKET_LEFT):
+                return self._page(-1)
+            if keyval in (_K_PAGE_DOWN, _K_KP_PAGE_DOWN, _K_EQUAL, _K_BRACKET_RIGHT):
+                return self._page(1)
+            if keyval in (_K_UP, _K_LEFT):
+                return self._cursor(-1)
+            if keyval in (_K_DOWN, _K_RIGHT):
+                return self._cursor(1)
 
         # punctuation
         if keyval < 128:
@@ -330,20 +334,24 @@ class WbpinyinEngine(IBus.Engine):
         self._commit_text(text)
 
     def _page(self, direction):
-        ok = self._lookup.page_up() if direction < 0 else self._lookup.page_down()
-        if ok:
+        if not self._candidates:
+            return False
+        moved = self._lookup.page_up() if direction < 0 else self._lookup.page_down()
+        if moved:
             self.update_lookup_table(self._lookup, bool(self._candidates))
             self._update_aux()
-            return True
-        return False
+        # consume navigation keys while composing even at page boundaries,
+        # so '=' etc. never leak into the application
+        return True
 
     def _cursor(self, direction):
-        ok = self._lookup.cursor_up() if direction < 0 else self._lookup.cursor_down()
-        if ok:
+        if not self._candidates:
+            return False
+        moved = self._lookup.cursor_up() if direction < 0 else self._lookup.cursor_down()
+        if moved:
             self.update_lookup_table(self._lookup, bool(self._candidates))
             self._update_aux()
-            return True
-        return False
+        return True
 
     # vfuncs, in case the daemon/panel drives navigation directly
     def do_page_up(self):

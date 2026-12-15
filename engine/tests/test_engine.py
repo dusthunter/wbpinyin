@@ -244,6 +244,40 @@ def main():
     check('space commits cursor candidate', e.committed == [expect],
           f'{e.committed} vs {expect}')
 
+    # ibus LookupTable navigation wraps circularly (Up at the first
+    # candidate jumps to the last) — same behavior as ibus-table engines
+    e = fresh()
+    e.type_str('q')
+    n = len(e._candidates)
+    e.press(eng._K_UP)
+    check('Up at first candidate wraps to last',
+          e._lookup.get_cursor_pos() == n - 1,
+          str(e._lookup.get_cursor_pos()))
+
+    # regression: idle (no candidates) arrow/page keys must pass through —
+    # ibus 1.5 LookupTable navigation returns True even on an empty table,
+    # which used to swallow the application's cursor keys
+    e = fresh()
+    leaked = None
+    for name, kv in (('Up', eng._K_UP), ('Down', eng._K_DOWN),
+                     ('Left', eng._K_LEFT), ('Right', eng._K_RIGHT),
+                     ('PageUp', eng._K_PAGE_UP), ('PageDown', eng._K_PAGE_DOWN),
+                     ('minus', eng._K_MINUS), ('equal', eng._K_EQUAL)):
+        if e.press(kv) or e.committed:
+            leaked = name
+            break
+    check('idle arrow/page keys pass through', leaked is None,
+          f'{leaked} was swallowed while idle')
+
+    # after committing, the engine is idle again: arrows pass through
+    e = fresh()
+    e.type_str('q')
+    e.press(eng._K_SPACE)
+    handled = e.press(eng._K_RIGHT)
+    check('post-commit arrow passes through',
+          handled is False and e.committed == ['我'],
+          f'handled={handled} committed={e.committed}')
+
     # ---- modifier handling (regression: Ctrl+C swallowing)
     e = fresh()
     e.type_str('q')
