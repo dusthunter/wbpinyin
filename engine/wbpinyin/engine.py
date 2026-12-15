@@ -117,6 +117,7 @@ class WbpinyinEngine(IBus.Engine):
         self._lookup = IBus.LookupTable.new(_PAGE_SIZE, 0, True, True)
         self._shift_time = 0.0
         self._shift_tap = False
+        self._voice_active = False
         self._wubi, self._pinyin = get_dicts()
 
     # ------------------------------------------------------------------ keys
@@ -126,6 +127,26 @@ class WbpinyinEngine(IBus.Engine):
         ctrl = bool(state & _M_CTRL)
         alt = bool(state & _M_ALT)
         shift = bool(state & _M_SHIFT)
+
+        # Voice hold-to-talk: Ctrl+Alt+V press starts recording, release
+        # stops it. Works in CN/EN modes. The GNOME global shortcut also
+        # fires on the press, but its CLI stands aside while this engine is
+        # active, so there is no double trigger.
+        if ctrl and alt and keyval == _K_V:
+            if is_press:
+                if not self._voice_active:
+                    self._voice_active = True
+                    self._voice_cmd('start')
+            elif self._voice_active:
+                self._voice_active = False
+                self._voice_cmd('stop')
+            return True
+        # Releasing any key while a voice session is active ends it (the
+        # user may let go of V, Ctrl or Alt first); fall through so the
+        # release is then processed normally.
+        if not is_press and self._voice_active:
+            self._voice_active = False
+            self._voice_cmd('stop')
 
         # Shift tap -> toggle CN/EN (press+release without other keys)
         if keyval in (_K_SHIFT_L, _K_SHIFT_R):
@@ -142,10 +163,6 @@ class WbpinyinEngine(IBus.Engine):
             return False
         self._shift_tap = False
 
-        # voice input (works in both CN/EN modes)
-        if ctrl and alt and keyval == _K_V:
-            self._voice_toggle()
-            return True
         # fullwidth toggle
         if ctrl and shift and not alt and keyval == _K_M_SHIFTED:
             self._toggle_fullwidth()
@@ -259,11 +276,11 @@ class WbpinyinEngine(IBus.Engine):
     def _toggle_fullwidth(self):
         self._fullwidth = not self._fullwidth
 
-    def _voice_toggle(self):
-        resp = unix_call(DAEMON_SOCK, {'cmd': 'toggle'}, timeout=2.0)
+    def _voice_cmd(self, cmd):
+        resp = unix_call(DAEMON_SOCK, {'cmd': cmd}, timeout=2.0)
         state = resp.get('state', '')
         if not state or state == 'error':
-            _log(f'voice daemon not reachable or failed: '
+            _log(f'voice daemon issue ({cmd}): '
                  f'{resp.get("error", state or "no response")}')
 
     # ----------------------------------------------------------- candidates

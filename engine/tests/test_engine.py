@@ -39,7 +39,7 @@ class TestEngine(eng.WbpinyinEngine):
     def __init__(self):
         super().__init__()
         self.committed = []
-        self.voice_calls = 0
+        self.voice_cmds = []
 
     def commit_text(self, text):
         self.committed.append(text.get_text())
@@ -53,8 +53,8 @@ class TestEngine(eng.WbpinyinEngine):
     def update_auxiliary_text(self, *args):
         pass
 
-    def _voice_toggle(self):
-        self.voice_calls += 1
+    def _voice_cmd(self, cmd):
+        self.voice_cmds.append(cmd)
 
     # -- key simulation helpers
     def press(self, keyval, state=0):
@@ -298,11 +298,31 @@ def main():
     check('Shift+letter passes through', handled is False and e._buffer == 'q'
           and not e.committed)
 
-    # ---- engine voice combo (mocked; never touches the real daemon)
+    # ---- voice hold-to-talk (mocked; never touches the real daemon)
     e = fresh()
-    handled = e.press(ord('v'), CTRL | ALT)
-    check('Ctrl+Alt+V triggers voice, consumed',
-          handled is True and e.voice_calls == 1)
+    handled = e.press(ord('v'), CTRL | ALT)  # V press
+    check('V press starts voice session',
+          handled is True and e._voice_active and e.voice_cmds == ['start'],
+          f'cmds={e.voice_cmds} active={e._voice_active}')
+    e.press(ord('v'), CTRL | ALT | RELEASE)  # V release
+    check('V release stops voice session',
+          not e._voice_active and e.voice_cmds == ['start', 'stop'],
+          f'cmds={e.voice_cmds}')
+
+    # duplicate press (GNOME shortcut + engine firing together) is idempotent
+    e = fresh()
+    e.press(ord('v'), CTRL | ALT)
+    e.press(ord('v'), CTRL | ALT)
+    check('duplicate V press is idempotent',
+          e.voice_cmds == ['start'], f'cmds={e.voice_cmds}')
+
+    # releasing a different held key (Ctrl) also ends the session
+    e = fresh()
+    e.press(ord('v'), CTRL | ALT)
+    e.release(65513)  # Control_L
+    check('Ctrl release ends voice session',
+          not e._voice_active and e.voice_cmds == ['start', 'stop'],
+          f'cmds={e.voice_cmds}')
 
     # ---- EN mode ignores composition keys
     e = fresh()

@@ -41,12 +41,14 @@ class Recorder:
         self._pcm = bytearray()
         self._stop_event = threading.Event()
         self._thread = None
+        self._silence_override = None
         self.recording = False
 
-    def start(self):
+    def start(self, silence_timeout=None):
         if self.recording:
             return False
         rate = int(self._cfg['sample_rate'])
+        self._silence_override = silence_timeout
         self._proc = subprocess.Popen(
             ['pw-record', '--rate', str(rate), '--channels', '1',
              '--format', 's16', '-'],
@@ -77,7 +79,9 @@ class Recorder:
     def _run(self, rate):
         chunk_bytes = int(rate * _CHUNK_SECONDS) * 2
         threshold = float(self._cfg['silence_threshold'])
-        silence_limit = float(self._cfg['silence_timeout'])
+        silence_limit = (float(self._silence_override)
+                         if self._silence_override is not None
+                         else float(self._cfg['silence_timeout']))
         min_dur = float(self._cfg['min_duration'])
         max_dur = float(self._cfg['max_duration'])
         reason = 'manual'

@@ -125,6 +125,10 @@ class VoiceDaemon:
         cmd = obj.get('cmd')
         if cmd == 'toggle':
             return {'state': self.toggle()}
+        if cmd == 'start':
+            return {'state': self.start()}
+        if cmd == 'stop':
+            return {'state': self.stop()}
         if cmd == 'status':
             return {'state': self.state, 'error': self.last_error}
         if cmd == 'transcribe':
@@ -138,6 +142,23 @@ class VoiceDaemon:
 
     # -- state machine ------------------------------------------------------
 
+    def _begin(self, silence_timeout):
+        if not self.recorder.start(silence_timeout=silence_timeout):
+            self.last_error = 'recorder failed to start'
+            return 'error'
+        self.state = 'recording'
+        self.last_error = ''
+        self._play('start')
+        _log('recording started')
+        return 'recording'
+
+    def _end(self):
+        self.recorder.stop()
+        self.state = 'stopping'
+        self._play('stop')
+        _log('recording stopped')
+        return 'stopping'
+
     def toggle(self):
         with self._lock:
             now = time.monotonic()
@@ -146,26 +167,30 @@ class VoiceDaemon:
                 return self.state
             self._last_toggle = now
             if self.state == 'idle':
-                if not self.recorder.start():
-                    self.last_error = 'recorder failed to start'
-                    return 'error'
-                self.state = 'recording'
-                self.last_error = ''
-                self._play('start')
-                _log('recording started')
-                return 'recording'
+                return self._begin(float(self.cfg['silence_timeout']))
             if self.state == 'recording':
-                self.recorder.stop()
-                self.state = 'stopping'
-                self._play('stop')
-                _log('recording stopped by user')
-                return 'stopping'
+                return self._end()
             return self.state  # busy: ignore
+
+    def start(self):
+        """Hold-to-talk: begin recording with the generous silence backstop.
+        Idempotent: a second start while recording is ignored."""
+        with self._lock:
+            if self.state == 'idle':
+                return self._begin(float(self.cfg['hold_silence_timeout']))
+            return self.state
+
+    def stop(self):
+        """Hold-to-talk: end the current recording."""
+        with self._lock:
+            if self.state == 'recording':
+                return self._end()
+            return self.state
 
     def _on_recording_complete(self, wav, reason):
         # runs on the recorder thread
         _log(f'recording ended ({reason}, {len(wav)} bytes)')
-        if len(wav) <= 44 + 2000:  # WAV header + almost no audio
+        if len(wav) <= 44 + 12800:  # under ~0.4s: key tap / noise, skip ASR
             with self._lock:
                 self.state = 'idle'
             return

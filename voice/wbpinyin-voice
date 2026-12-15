@@ -1,8 +1,14 @@
 #!/usr/bin/python3
 """wbpinyin voice CLI.
 
+Voice input is hold-to-talk: hold Ctrl+Alt+V to record, release to stop.
+The wbpinyin IBus engine implements this directly (it sees key releases),
+so this CLI's `toggle` only acts when that engine is NOT active (e.g. you
+are on the plain English input source); it then works as a press-to-start /
+press-again-to-stop toggle with a silence backstop.
+
 Client commands talk to the running daemon over its unix socket:
-  wbpinyin-voice toggle              start/stop recording (the hotkey action)
+  wbpinyin-voice toggle              fallback toggle (engine-inactive only)
   wbpinyin-voice status              daemon state
   wbpinyin-voice transcribe FILE     one-shot transcription (debug)
 
@@ -10,11 +16,24 @@ Service mode (used by the systemd unit):
   wbpinyin-voice --service
 """
 import os
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 USAGE = __doc__
+
+ENGINE_NAME = 'wbpinyin'
+
+
+def _current_engine():
+    try:
+        out = subprocess.run(['ibus', 'engine'], capture_output=True,
+                             text=True, timeout=3)
+        return out.stdout.strip().splitlines()[-1].strip() \
+            if out.stdout.strip() else ''
+    except (subprocess.SubprocessError, OSError, IndexError):
+        return ''
 
 
 def _call(payload, timeout=5.0):
@@ -33,6 +52,12 @@ def main():
         daemon_main()
         return 0
     if cmd == 'toggle':
+        # The active wbpinyin engine implements hold-to-talk (press/release)
+        # itself; standing aside here prevents a double trigger from the
+        # GNOME global shortcut that fires on the same key press.
+        if _current_engine() == ENGINE_NAME:
+            print('engine-active')
+            return 0
         resp = _call({'cmd': 'toggle'})
         state = resp.get('state', '')
         if not state:

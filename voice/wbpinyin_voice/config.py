@@ -11,7 +11,7 @@ DEFAULTS = {
     'model': '',
     'public_dir': '',
     # ASR
-    'language': 'auto',
+    'language': 'zh',
     'host': '127.0.0.1',
     'port': 27183,
     'server_timeout': 60.0,
@@ -20,7 +20,10 @@ DEFAULTS = {
     # recording
     'sample_rate': 16000,
     'silence_threshold': 400,
-    'silence_timeout': 1.2,
+    # toggle-mode auto-stop: silence this long ends the recording
+    'silence_timeout': 2.5,
+    # hold-to-talk backstop: even while held, this much silence ends it
+    'hold_silence_timeout': 5.0,
     'min_duration': 0.4,
     'max_duration': 60.0,
     'beep': True,

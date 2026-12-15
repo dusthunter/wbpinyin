@@ -6,9 +6,9 @@
   支持 `xi'an` 式隔音符。词库为极点五笔86词库（13.6万条，极爽词库词频，
   候选顺序与极点五笔一致：一级简码字单键首位）+ Rime 拼音词库（6万词/1.7万单字）。
 - **中英文 / 标点 / 全角半角** 快捷键切换（Shift、Ctrl+.、Ctrl+Shift+M）。
-- **语音输入**：Ctrl+Alt+V 全局热键，PipeWire 录音，whisper.cpp
-  large-v3-turbo 本地 GPU 推理（RTX 3060 上短句约 1 秒），识别结果直接上屏。
-  静默自动停，全程离线。
+- **语音输入**：**按住 Ctrl+Alt+V 说话、松开即出字**（按住说话模式），
+  PipeWire 录音，whisper.cpp large-v3-turbo 本地 GPU 推理（RTX 3060 上短句
+  约 1 秒），识别结果直接上屏，全程离线、默认中文识别。
 
 ## 按键说明（中文模式下）
 
@@ -21,7 +21,7 @@
 | Shift（单击） | 中/英模式切换（英文模式直接透传按键） |
 | Ctrl+. | 中/英标点切换 |
 | Ctrl+Shift+M | 全角/半角切换 |
-| Ctrl+Alt+V | 语音输入开关（任何模式下可用） |
+| Ctrl+Alt+V | 按住录音、松开停止（语音输入，任何模式下可用） |
 | Backspace / Esc | 删字 / 清空编码 |
 | PageUp/PageDown、-、=、[、] | 候选翻页 |
 | ↑↓ ←→ | 移动候选光标 |
@@ -30,15 +30,23 @@
 
 ## 语音输入流程
 
-1. Ctrl+Alt+V 开始录音（提示音），再次按 Ctrl+Alt+V 或停顿约 1.2 秒自动停止；
-2. whisper-server（常驻、模型预加载）GPU 推理，silero VAD 过滤非语音片段
-   （避免对噪声产生"Thank you"这类幻觉上屏）；
-3. 文本经 ibus 引擎直接提交到焦点应用。若当前激活的不是本输入法，
+**按住说话**：按住 Ctrl+Alt+V 开始录音（提示音），说完松开即停止并识别。
+识别由本输入法引擎直接处理（它能收到按键释放事件），因此需要本输入法处于
+激活状态——你平时用它打字时即满足。
+
+若当前激活的不是本输入法（如切到了纯英文输入源），GNOME 全局快捷键退化为
+"按一下开始、再按一下停止"的切换模式，并有静默兜底自动停止。
+
+1. whisper-server（常驻、模型预加载）GPU 推理，默认中文识别
+   （`language: zh`，夹杂英文编程词汇也能正确处理）；
+2. silero VAD 过滤非语音片段（避免对噪声产生"Thank you"这类幻觉上屏）；
+3. 文本经 ibus 引擎直接提交到焦点应用。切换模式下若引擎未激活，
    守护进程会临时切换引擎完成上屏再切回。
 
-最长录音 60 秒；阈值等参数见 `~/.config/wbpinyin/voice.json`
-（`silence_threshold` 静默判定 RMS 阈值、`silence_timeout` 自动停止静默时长、
-`vad`/`vad_model` 语音活动检测、`language` 识别语言）。
+按住模式下静音兜底 5 秒（忘松手时自动停），最长录音 60 秒；
+参数见 `~/.config/wbpinyin/voice.json`（`silence_threshold` 静默判定 RMS 阈值、
+`silence_timeout` 切换模式自动停止静默时长、`hold_silence_timeout` 按住模式
+兜底时长、`vad`/`vad_model` 语音活动检测、`language` 识别语言）。
 
 ## 安装
 
