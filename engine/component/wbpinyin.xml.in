@@ -16,6 +16,7 @@
       <author>dusthunter</author>
       <icon>@LIBDIR@/engine/icon.svg</icon>
       <layout>us</layout>
+      <symbol>五</symbol>
       <longname>五笔拼音</longname>
       <description>五笔86与拼音混输，支持语音输入</description>
       <rank>0</rank>

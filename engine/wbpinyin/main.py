@@ -29,6 +29,10 @@ class IMApp:
             ENGINE_NAME, '五笔拼音', 'zh',
             '五笔86与拼音混输输入法', 'GPL-3.0-or-later',
             'dusthunter', '', 'us')
+        try:
+            desc.symbol = '五'
+        except Exception:  # noqa: BLE001
+            pass
         self.component.add_engine(desc)
 
         self.mainloop = GLib.MainLoop()

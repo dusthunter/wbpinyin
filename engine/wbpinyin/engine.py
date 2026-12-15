@@ -178,12 +178,14 @@ class WbpinyinEngine(IBus.Engine):
         if keyval in (_K_SPACE, _K_RETURN, _K_KP_ENTER):
             self._commit_current_or_raw()
             return True
-        # number selection
+        # number selection (1-9 pick within the current page)
         if 49 <= keyval <= 57:
-            page = self._lookup.get_candidates_in_current_page()
             idx = keyval - 49
-            if idx < len(page):
-                self._commit_text(_cand_text(page[idx]))
+            page_size = self._lookup.get_page_size()
+            base = (self._lookup.get_cursor_pos() // page_size) * page_size
+            pos = base + idx
+            if pos < len(self._candidates):
+                self._commit_text(self._candidates[pos])
             return True
 
         # editing
@@ -299,9 +301,9 @@ class WbpinyinEngine(IBus.Engine):
 
     def _commit_current_or_raw(self):
         if self._candidates:
-            cand = self._lookup.get_current_candidate()
-            if cand is not None:
-                self._commit_text(_cand_text(cand))
+            pos = self._lookup.get_cursor_pos()
+            if 0 <= pos < len(self._candidates):
+                self._commit_text(self._candidates[pos])
                 return
         self._commit_raw(self._buffer)
 
@@ -318,10 +320,7 @@ class WbpinyinEngine(IBus.Engine):
     def _page(self, direction):
         ok = self._lookup.page_up() if direction < 0 else self._lookup.page_down()
         if ok:
-            if direction < 0:
-                self.page_up_lookup_table()
-            else:
-                self.page_down_lookup_table()
+            self.update_lookup_table(self._lookup, bool(self._candidates))
             self._update_aux()
             return True
         return False
@@ -329,13 +328,23 @@ class WbpinyinEngine(IBus.Engine):
     def _cursor(self, direction):
         ok = self._lookup.cursor_up() if direction < 0 else self._lookup.cursor_down()
         if ok:
-            if direction < 0:
-                self.cursor_up_lookup_table()
-            else:
-                self.cursor_down_lookup_table()
+            self.update_lookup_table(self._lookup, bool(self._candidates))
             self._update_aux()
             return True
         return False
+
+    # vfuncs, in case the daemon/panel drives navigation directly
+    def do_page_up(self):
+        return self._page(-1)
+
+    def do_page_down(self):
+        return self._page(1)
+
+    def do_cursor_up(self):
+        return self._cursor(-1)
+
+    def do_cursor_down(self):
+        return self._cursor(1)
 
     # -------------------------------------------------------------- hooks
 
@@ -359,13 +368,6 @@ class WbpinyinEngine(IBus.Engine):
         self._update()
         if WbpinyinEngine.current is self:
             WbpinyinEngine.current = None
-
-
-def _cand_text(cand):
-    """Candidate object -> text (IBus.Text from GI; .text on old bindings)."""
-    if hasattr(cand, 'get_text'):
-        return cand.get_text()
-    return cand.text
 
 
 def _log(msg):
