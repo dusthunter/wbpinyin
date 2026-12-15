@@ -29,6 +29,12 @@ DEFAULTS = {
     'beep': True,
     # engine fallback
     'engine_name': 'wbpinyin',
+    # mouse hold-to-talk (evdev; needs the user in the `input` group)
+    'mouse_enabled': True,
+    'mouse_device_match': 'MX Master',
+    # button code or name (e.g. 279 / 'BTN_TASK'); None = disabled until the
+    # user picks one with `wbpinyin-voice probe`
+    'mouse_button': None,
 }
 
 

@@ -90,9 +90,94 @@ def main():
             return 1
         print(resp.get('text', ''))
         return 0
+    if cmd == 'probe':
+        return _probe(argv[1:])
     print(f'unknown command: {cmd}', file=sys.stderr)
     print(USAGE)
     return 2
+
+
+def _save_mouse_button(code):
+    import json
+    path = os.path.expanduser('~/.config/wbpinyin/voice.json')
+    cfg = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding='utf-8') as f:
+                cfg = json.load(f)
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    cfg['mouse_button'] = code
+    cfg['mouse_enabled'] = True
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def _probe(args):
+    from wbpinyin_voice import evdev_mouse as em
+
+    set_mode = '--set' in args
+    set_value = None
+    if '--set' in args:
+        i = args.index('--set')
+        if i + 1 < len(args) and not args[i + 1].startswith('--'):
+            set_value = args[i + 1]
+    device_match = 'MX Master'
+    if '--device' in args:
+        device_match = args[args.index('--device') + 1]
+
+    devices = em.list_input_devices()
+    path = em.find_device(device_match)
+    if path is None:
+        print(f'No device matching {device_match!r}. Available devices:')
+        for name, p in devices:
+            print(f'  {p}  {name}')
+        return 1
+    name = next((n for n, p in devices if p == path), '?')
+    print(f'Device: {name}  ({path})')
+
+    if set_value is not None:
+        code = em.resolve_button(set_value)
+        if code is None:
+            print(f'Cannot recognize button: {set_value}')
+            return 2
+        _save_mouse_button(code)
+        print(f'Voice button set to {em.button_label(code)} ({code}).')
+        print('Restart the daemon to apply: '
+              'systemctl --user restart wbpinyin-voice')
+        return 0
+
+    print('Button codes on this mouse:')
+    for code, bname in sorted(em.BUTTON_NAMES.items()):
+        print(f'  {code}  {bname}')
+    print()
+    if set_mode:
+        print('Press the button you want for voice input now '
+              '(Ctrl+C to cancel)...')
+    else:
+        print('Press mouse buttons to see their codes (Ctrl+C to exit)...')
+    try:
+        for code, value in em.iter_key_events(path):
+            if set_mode:
+                if value == 1:  # first press
+                    _save_mouse_button(code)
+                    print(f'Voice button set to {em.button_label(code)} '
+                          f'({code}).')
+                    print('Restart the daemon to apply: '
+                          'systemctl --user restart wbpinyin-voice')
+                    return 0
+            else:
+                action = {1: 'press', 0: 'release'}.get(value, 'repeat')
+                print(f'  {em.button_label(code)} ({code})  {action}')
+    except KeyboardInterrupt:
+        return 0
+    except PermissionError as e:
+        print(f'Cannot read device: {e}')
+        print('You need to be in the `input` group and re-login. '
+              'Check with: id | grep -o input')
+        return 1
+    return 0
 
 
 if __name__ == '__main__':

@@ -24,6 +24,7 @@ from gi.repository import GLib
 
 from . import config
 from .asr import Asr, AsrError
+from .evdev_mouse import MouseKeyListener, button_label
 from .ipc import DAEMON_SOCK, ENGINE_SOCK, UnixLineServer, unix_call
 from .recorder import Recorder
 
@@ -64,6 +65,8 @@ class VoiceDaemon:
         self.recorder = Recorder(self.cfg, self._on_recording_complete)
         self._beeps = self._prepare_beeps()
         self.ipc = UnixLineServer(DAEMON_SOCK, self._on_ipc)
+        self._mouse = MouseKeyListener(
+            self.cfg, self._mouse_press, self._mouse_release, log=_log)
 
     # -- setup ------------------------------------------------------------
 
@@ -112,14 +115,27 @@ class VoiceDaemon:
         self.ipc.start()
         signal.signal(signal.SIGTERM, self._on_term)
         signal.signal(signal.SIGINT, self._on_term)
+        if self.cfg.get('mouse_enabled', True):
+            self._mouse.start()
         self.warm_asr()
         _log('daemon started')
         GLib.MainLoop().run()
 
     def _on_term(self, signum, frame):
         _log('terminating')
+        self._mouse.stop()
         self.asr.stop_server()
         os._exit(0)
+
+    # -- mouse hold-to-talk -------------------------------------------------
+
+    def _mouse_press(self):
+        # works regardless of which input method is active (the daemon reads
+        # the mouse directly); insertion falls back to engine switching
+        self.start()
+
+    def _mouse_release(self):
+        self.stop()
 
     def _on_ipc(self, sock, obj):
         cmd = obj.get('cmd')

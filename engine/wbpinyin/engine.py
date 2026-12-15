@@ -87,6 +87,88 @@ def get_dicts():
     return _dicts
 
 
+# --- voice hotkey combos (configurable; default Ctrl+Alt+V) ---------------
+
+_VOICE_DEFAULT_COMBOS = ['ctrl+alt+v']
+
+_MODIFIER_KEYS = {
+    'ctrl': _M_CTRL, 'control': _M_CTRL,
+    'alt': _M_ALT,
+    'shift': _M_SHIFT,
+    'super': _M_SUPER, 'win': _M_SUPER, 'meta': _M_SUPER,
+}
+
+_KEY_NAMES = {
+    'space': _K_SPACE, 'tab': _K_TAB,
+    'enter': _K_RETURN, 'return': _K_RETURN,
+    'esc': _K_ESCAPE, 'escape': _K_ESCAPE,
+    'backspace': _K_BACKSPACE,
+    'up': _K_UP, 'down': _K_DOWN, 'left': _K_LEFT, 'right': _K_RIGHT,
+    'pageup': _K_PAGE_UP, 'pagedown': _K_PAGE_DOWN,
+    'minus': _K_MINUS, 'equal': _K_EQUAL, 'period': _K_PERIOD,
+    'comma': 44, 'quote': _K_APOSTROPHE, 'slash': 47, 'backslash': 92,
+    'grave': 96, 'bracketleft': _K_BRACKET_LEFT,
+    'bracketright': _K_BRACKET_RIGHT,
+}
+
+
+def _key_value(name):
+    name = name.lower()
+    if name in _KEY_NAMES:
+        return _KEY_NAMES[name]
+    if len(name) == 1:
+        if 'a' <= name <= 'z' or '0' <= name <= '9':
+            return ord(name)
+        if 'A' <= name <= 'Z':
+            return ord(name.lower())
+    return None
+
+
+def parse_voice_combo(spec):
+    """'ctrl+alt+v' -> (modifier_mask, keyval), or None if invalid.
+
+    At least one modifier is required so a bare key is never hijacked.
+    """
+    parts = [p.strip().lower() for p in str(spec).split('+') if p.strip()]
+    if len(parts) < 2:
+        return None
+    key = _key_value(parts[-1])
+    if key is None:
+        return None
+    mask = 0
+    for mod in parts[:-1]:
+        if mod not in _MODIFIER_KEYS:
+            return None
+        mask |= _MODIFIER_KEYS[mod]
+    if mask == 0:
+        return None
+    return (mask, key)
+
+
+_voice_combos = None
+
+
+def get_voice_combos():
+    """Configured voice combos as [(mask, keyval)]; cached per process."""
+    global _voice_combos
+    if _voice_combos is None:
+        import json
+        import os
+        specs = _VOICE_DEFAULT_COMBOS
+        path = os.path.expanduser('~/.config/wbpinyin/voice.json')
+        try:
+            with open(path, encoding='utf-8') as f:
+                cfg = json.load(f)
+            kc = cfg.get('keyboard_combos')
+            if isinstance(kc, list) and kc:
+                specs = kc
+        except Exception:  # noqa: BLE001
+            pass
+        combos = [c for c in (parse_voice_combo(s) for s in specs) if c]
+        _voice_combos = combos or [parse_voice_combo(_VOICE_DEFAULT_COMBOS[0])]
+    return _voice_combos
+
+
 def to_fullwidth(text):
     out = []
     for ch in text:
@@ -128,22 +210,19 @@ class WbpinyinEngine(IBus.Engine):
         alt = bool(state & _M_ALT)
         shift = bool(state & _M_SHIFT)
 
-        # Voice hold-to-talk: Ctrl+Alt+V press starts recording, release
-        # stops it. Works in CN/EN modes. The GNOME global shortcut also
-        # fires on the press, but its CLI stands aside while this engine is
-        # active, so there is no double trigger.
-        if ctrl and alt and keyval == _K_V:
-            if is_press:
-                if not self._voice_active:
-                    self._voice_active = True
-                    self._voice_cmd('start')
-            elif self._voice_active:
-                self._voice_active = False
-                self._voice_cmd('stop')
+        # Voice hold-to-talk: pressing a configured combo (default
+        # Ctrl+Alt+V) starts recording; releasing any key ends it. Works in
+        # CN/EN modes. The GNOME global shortcut also fires on the press, but
+        # its CLI stands aside while this engine is active, so no double
+        # trigger.
+        if is_press and self._voice_combo_matched(keyval, state):
+            if not self._voice_active:
+                self._voice_active = True
+                self._voice_cmd('start')
             return True
         # Releasing any key while a voice session is active ends it (the
-        # user may let go of V, Ctrl or Alt first); fall through so the
-        # release is then processed normally.
+        # user may let go of the combo key or a modifier first); fall through
+        # so the release is then processed normally.
         if not is_press and self._voice_active:
             self._voice_active = False
             self._voice_cmd('stop')
@@ -282,6 +361,12 @@ class WbpinyinEngine(IBus.Engine):
         if not state or state == 'error':
             _log(f'voice daemon issue ({cmd}): '
                  f'{resp.get("error", state or "no response")}')
+
+    def _voice_combo_matched(self, keyval, state):
+        for mask, kv in get_voice_combos():
+            if keyval == kv and (state & mask) == mask:
+                return True
+        return False
 
     # ----------------------------------------------------------- candidates
 

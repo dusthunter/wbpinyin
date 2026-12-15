@@ -324,6 +324,23 @@ def main():
           not e._voice_active and e.voice_cmds == ['start', 'stop'],
           f'cmds={e.voice_cmds}')
 
+    # ---- voice combo parser (configurable hotkeys)
+    check('parse ctrl+alt+v',
+          eng.parse_voice_combo('ctrl+alt+v') == (CTRL | ALT, ord('v')),
+          str(eng.parse_voice_combo('ctrl+alt+v')))
+    check('parse alt+space',
+          eng.parse_voice_combo('alt+space') == (ALT, 32),
+          str(eng.parse_voice_combo('alt+space')))
+    check('parse win alias',
+          eng.parse_voice_combo('win+q') == (SUPER, ord('q')),
+          str(eng.parse_voice_combo('win+q')))
+    check('bare key rejected (never hijack a plain key)',
+          eng.parse_voice_combo('v') is None)
+    check('unknown modifier rejected',
+          eng.parse_voice_combo('ctrl+bogus+v') is None)
+    check('unknown key rejected',
+          eng.parse_voice_combo('ctrl+alt+fn9') is None)
+
     # ---- EN mode ignores composition keys
     e = fresh()
     e._cn_mode = False

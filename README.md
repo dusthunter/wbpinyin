@@ -30,12 +30,25 @@
 
 ## 语音输入流程
 
-**按住说话**：按住 Ctrl+Alt+V 开始录音（提示音），说完松开即停止并识别。
-识别由本输入法引擎直接处理（它能收到按键释放事件），因此需要本输入法处于
-激活状态——你平时用它打字时即满足。
+**按住说话**有两种触发方式，可同时使用：
 
-若当前激活的不是本输入法（如切到了纯英文输入源），GNOME 全局快捷键退化为
-"按一下开始、再按一下停止"的切换模式，并有静默兜底自动停止。
+- **鼠标键（推荐，任意输入源下可用）**：按住鼠标侧键说话、松开即出字。
+  守护进程直接读 evdev 鼠标事件，不依赖输入法是否激活。需先把用户加入
+  `input` 组（一次性，重新登录生效），再用探测工具选定按键：
+  ```bash
+  wbpinyin-voice probe          # 按各按键，查看其代码
+  wbpinyin-voice probe --set    # 按下想设为语音键的鼠标键，自动写入配置
+  systemctl --user restart wbpinyin-voice
+  ```
+  注意：被动读键不拦截按键本身，若选前进/后退键，浏览器导航会同时触发，
+  建议选不常用的键（如拇指轮后方的 BTN_TASK）。
+- **键盘组合键（默认 Ctrl+Alt+V）**：按住开始、松开停止。由输入法引擎处理
+  （它能收到按键释放事件），需本输入法处于激活状态。组合键可在
+  `voice.json` 的 `keyboard_combos` 中配置、支持多组（如
+  `["ctrl+alt+v", "alt+space"]`），改后 `ibus restart` 生效。
+
+若当前激活的不是本输入法且用的是键盘组合键，GNOME 全局快捷键退化为
+"按一下开始、再按一下停止"的切换模式，并有静默兜底自动停止（鼠标键不受此限）。
 
 1. whisper-server（常驻、模型预加载）GPU 推理，默认中文识别
    （`language: zh`，夹杂英文编程词汇也能正确处理）；
@@ -46,7 +59,9 @@
 按住模式下静音兜底 5 秒（忘松手时自动停），最长录音 60 秒；
 参数见 `~/.config/wbpinyin/voice.json`（`silence_threshold` 静默判定 RMS 阈值、
 `silence_timeout` 切换模式自动停止静默时长、`hold_silence_timeout` 按住模式
-兜底时长、`vad`/`vad_model` 语音活动检测、`language` 识别语言）。
+兜底时长、`vad`/`vad_model` 语音活动检测、`language` 识别语言、
+`mouse_enabled`/`mouse_device_match`/`mouse_button` 鼠标触发、
+`keyboard_combos` 键盘组合键列表）。
 
 ## 安装
 
