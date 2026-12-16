@@ -8,9 +8,10 @@
   （编码恰好输全的条目优先，其后按词频）；每个候选后附其五笔编码
   （如 `多 qqu`），便于核对与记码。
 - **中英文 / 标点 / 全角半角** 快捷键切换（Shift、Ctrl+.、Ctrl+Shift+M）。
-- **语音输入**：**按住 Ctrl+Alt+V 说话、松开即出字**（按住说话模式），
-  PipeWire 录音，whisper.cpp large-v3-turbo 本地 GPU 推理（RTX 3060 上短句
-  约 1 秒），识别结果直接上屏，全程离线、默认中文识别。
+- **语音输入**：**按住说话、松开即出字**（鼠标中键或 Ctrl+Alt+V），
+  PipeWire 常驻采集，本地 GPU 推理、全程离线、默认中文识别；识别引擎
+  三选一可切换——paraformer（日常：中文准、标点原生、快）/
+  whisper（中英混说最强）/ sensevoice（多语折中）。
 
 ## 按键说明（中文模式下）
 
@@ -52,9 +53,11 @@
 若当前激活的不是本输入法且用的是键盘组合键，GNOME 全局快捷键退化为
 "按一下开始、再按一下停止"的切换模式，并有静默兜底自动停止（鼠标键不受此限）。
 
-1. whisper-server（常驻、模型预加载）GPU 推理，默认中文识别
-   （`language: zh`，夹杂英文编程词汇也能正确处理）；
-2. silero VAD 过滤非语音片段（避免对噪声产生"Thank you"这类幻觉上屏）；
+1. 转写引擎（常驻、模型预加载）GPU 推理，默认中文识别——引擎由
+   `voice.json` 的 `asr_engine` 选择（whisper / paraformer / sensevoice，
+   详见「语音模型」一节）；
+2. VAD 过滤非语音片段（whisper 走 silero、FunASR 系走 fsmn-vad；避免
+   噪声幻觉上屏，纯静音返回空）；
 3. 文本经 ibus 引擎直接提交到焦点应用。切换模式下若引擎未激活，
    守护进程会临时切换引擎完成上屏再切回。
 
@@ -68,8 +71,10 @@
 `silence_timeout` 切换模式自动停止静默时长、`hold_silence_timeout` 按住模式
 兜底时长、`vad`/`vad_model`/`vad_threshold` 语音活动检测、
 `pre_roll` 按键前预卷时长、`voice_preview`/`preview_interval` 边说边上屏、
-`gain_target_rms`/`gain_max` 安静录音增益、`asr_prompt` 领域提示词、
-`language` 识别语言、
+`gain_target_rms`/`gain_max` 安静录音增益、`asr_prompt` 领域提示词（whisper）、
+`language` whisper 识别语言、`asr_engine` 引擎选择、`funasr_python` FunASR
+venv 解释器、`funasr_punc`/`funasr_vad` 标点与 VAD 模型、
+`sensevoice_model`/`sensevoice_language`/`sensevoice_itn` SenseVoice 参数、
 `mouse_enabled`/`mouse_device_match`/`mouse_button` 鼠标触发、
 `keyboard_combos` 键盘组合键列表）。
 
@@ -105,14 +110,16 @@ voice/
 └── wbpinyin_voice/
     ├── daemon.py             # 状态机 + D-Bus + 文本注入
     ├── recorder.py           # pw-record 录音 + 静默检测
-    ├── asr.py                # whisper-server 生命周期 + HTTP 客户端
+    ├── asr.py                # 多引擎 ASR 客户端（引擎分发 + 增益 + 去幻觉）
+    ├── funasr_server.py      # FunASR 转写 sidecar（paraformer/sensevoice 共用）
     └── config.py
 setup/
 ├── fetch-data.sh             # 词库源下载
 ├── install.sh / uninstall.sh
+├── setup-funasr.sh           # FunASR 引擎环境（venv+依赖+模型，可选）
 └── wbpinyin-voice.service    # systemd 用户服务
 data/                         # 词库源文件（gitignore）
-third_party/                  # whisper.cpp + 模型（gitignore）
+third_party/                  # whisper.cpp + 模型 + paraformer-venv（gitignore）
 ```
 
 ## 词库源
@@ -125,7 +132,27 @@ third_party/                  # whisper.cpp + 模型（gitignore）
 
 重新构建词库：`python3 engine/build/build_dicts.py`
 
-## 语音模型
+## 语音模型（三引擎可切换）
+
+`voice.json` 的 `asr_engine` 选择引擎，改后 `systemctl --user restart
+wbpinyin-voice` 生效。引擎皆为本地 HTTP sidecar，守护进程零依赖：
+
+| asr_engine | 模型链 | 特点 |
+|---|---|---|
+| `paraformer`（日常推荐） | SeACo-Paraformer + ct-punc 标点 + fsmn-vad | 中文准、标点原生、快（RTF≈0.03）；中英混说弱 |
+| `whisper` | whisper.cpp large-v3-turbo + silero VAD | 中英混说最强；标点靠 `asr_prompt` 引导 |
+| `sensevoice` | SenseVoiceSmall + ct-punc + fsmn-vad | 多语折中；ITN 必须关（与 ct-punc 标点冲突） |
+
+FunASR 系（paraformer/sensevoice）共用 `funasr_server.py` sidecar（端口
+27184，独立 venv `third_party/paraformer-venv`），环境一键搭建：
+
+```bash
+./setup/setup-funasr.sh    # venv + torch/funasr/torchaudio + 双模型预下载
+```
+
+并在 `voice.json` 配置 `"funasr_python": "<repo>/third_party/paraformer-venv/bin/python"`。
+
+### whisper 引擎
 
 whisper.cpp `large-v3-turbo`（GGUF 量化版 ggml-large-v3-turbo.bin，1.6GB），
 构建：
@@ -153,8 +180,10 @@ curl -L -o third_party/models/ggml-large-v3-turbo.bin \
   `journalctl --user -u wbpinyin-voice`；`wbpinyin-voice status`。
 - **识别链路单测**：`wbpinyin-voice transcribe 某.wav`（16k 单声道 WAV 或裸 s16le）。
 - **录音无声音**：确认默认麦克风（`pw-cli ls Node | grep -i source` 等）。
-- **识别语言**：`~/.config/wbpinyin/voice.json` 的 `language`（默认 auto，
-  可固定 `zh`）。
+- **识别语言**：whisper 用 `language`（默认 `zh`，勿用 auto——曾把中文听成
+  英文）；sensevoice 用 `sensevoice_language`（默认 `zh`）。
+- **ASR 引擎**：`voice.json` 的 `asr_engine`；sidecar 端口 whisper 27183 /
+  FunASR 27184，加载与错误日志见 `journalctl --user -u wbpinyin-voice`。
 
 ## 已知边界（v0.1）
 

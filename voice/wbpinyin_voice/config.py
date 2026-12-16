@@ -32,6 +32,23 @@ DEFAULTS = {
     # ~865 decoded cleanly, 184-313 produced homophone errors)
     'gain_target_rms': 800,
     'gain_max': 6.0,
+    # pluggable ASR engines (sidecar HTTP servers): 'whisper' (whisper.cpp)
+    # or the FunASR family 'paraformer' / 'sensevoice' (one shared sidecar)
+    'asr_engine': 'whisper',
+    'funasr_python': '',       # venv python with torch+funasr (set by setup)
+    'funasr_port': 27184,
+    'funasr_punc': 'ct-punc',
+    'funasr_vad': 'fsmn-vad',
+    'funasr_timeout': 180.0,
+    'paraformer_model': 'paraformer-zh',
+    'sensevoice_model': 'iic/SenseVoiceSmall',
+    # pinned to zh per the house rule (auto-detect once misheard Chinese
+    # as English); SenseVoice handles zh-en code-switching under zh
+    'sensevoice_language': 'zh',
+    # ITN off: SenseVoice's own punctuation then collides with ct-punc
+    # (observed "you. , ask" double-punctuation); ct-punc alone is the
+    # clean, proven path. Re-enable only if number normalization is wanted
+    'sensevoice_itn': False,
     # recording
     'sample_rate': 16000,
     # tuned for a quiet laptop mic: speech here measured below 400 RMS,

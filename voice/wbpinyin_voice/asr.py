@@ -1,4 +1,17 @@
-"""whisper-server lifecycle and transcription client (HTTP, localhost)."""
+"""ASR engine lifecycle and transcription clients (HTTP, localhost).
+
+Engines are pluggable sidecar servers selected via the ``asr_engine``
+config key:
+
+- ``whisper``: whisper-server (whisper.cpp), multipart POST /inference
+- ``paraformer`` / ``sensevoice``: funasr_server.py sidecar (FunASR in
+  its own venv), raw-WAV POST /transcribe — one script serves the whole
+  FunASR family; the engine value picks model and options
+
+Both return plain text; shared preprocessing (quiet-clip gain) and the
+degenerate-output filter apply to every engine. Adding a FunASR-family
+engine means one config entry; a new family means one sidecar script.
+"""
 
 import array
 import io
@@ -35,25 +48,43 @@ class Asr:
     def __init__(self, cfg, log=None):
         self.cfg = cfg
         self._log = log or (lambda msg: None)
+        self.engine = str(cfg.get('asr_engine', 'whisper')).strip().lower()
         self._proc = None
         self._lock = threading.Lock()
+        self._funasr_script = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            'funasr_server.py')
 
     # -- server lifecycle ------------------------------------------------
 
+    def _host(self):
+        return str(self.cfg.get('host', '127.0.0.1'))
+
+    def _port(self):
+        if self.engine in ('paraformer', 'sensevoice'):
+            return int(self.cfg.get('funasr_port', 27184))
+        return int(self.cfg.get('port', 27183))
+
     def _base_url(self):
-        return f"http://{self.cfg['host']}:{self.cfg['port']}"
+        return f"http://{self._host()}:{self._port()}"
 
     def _ready(self, timeout=1.0):
         try:
             with socket.create_connection(
-                    (self.cfg['host'], int(self.cfg['port'])), timeout=timeout):
+                    (self._host(), self._port()), timeout=timeout):
                 return True
         except OSError:
             return False
 
     def ensure_server(self, timeout=None):
-        """Start the server if needed; return True once it accepts connections.
-        The server loads the model before listening, so ready == model loaded."""
+        """Start the selected engine's server if needed; return True once it
+        accepts connections. Both sidecars load the model before listening,
+        so ready == model loaded."""
+        if self.engine in ('paraformer', 'sensevoice'):
+            return self._ensure_funasr(timeout)
+        return self._ensure_whisper(timeout)
+
+    def _ensure_whisper(self, timeout=None):
         timeout = timeout or float(self.cfg.get('server_timeout', 60.0))
         with self._lock:
             if self._ready():
@@ -69,7 +100,7 @@ class Asr:
                 self._log(f'asr: model not found ({model!r})')
                 return False
             cmd = [bin_path, '-m', model,
-                   '--host', self.cfg['host'], '--port', str(self.cfg['port']),
+                   '--host', self._host(), '--port', str(self._port()),
                    '-l', str(self.cfg.get('language', 'auto'))]
             prompt = str(self.cfg.get('asr_prompt', '')).strip()
             if prompt:
@@ -88,15 +119,53 @@ class Asr:
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return self._wait_ready(timeout)
 
+    def _funasr_model(self):
+        if self.engine == 'sensevoice':
+            return str(self.cfg.get('sensevoice_model', 'iic/SenseVoiceSmall'))
+        return str(self.cfg.get('paraformer_model', 'paraformer-zh'))
+
+    def _ensure_funasr(self, timeout=None):
+        timeout = timeout or float(self.cfg.get('funasr_timeout', 180.0))
+        with self._lock:
+            if self._ready():
+                return True
+            if self._proc is not None and self._proc.poll() is None:
+                return self._wait_ready(timeout)
+            py = str(self.cfg.get('funasr_python', ''))
+            if not py or not os.path.exists(py):
+                self._log('asr: funasr venv python not configured '
+                          '(set funasr_python in voice.json)')
+                return False
+            if not os.path.exists(self._funasr_script):
+                self._log('asr: funasr sidecar script missing '
+                          f'({self._funasr_script!r})')
+                return False
+            cmd = [py, self._funasr_script,
+                   '--host', self._host(), '--port', str(self._port()),
+                   '--model', self._funasr_model(),
+                   '--punc', str(self.cfg.get('funasr_punc', 'ct-punc')),
+                   '--vad', str(self.cfg.get('funasr_vad', 'fsmn-vad'))]
+            if self.engine == 'sensevoice':
+                language = str(self.cfg.get('sensevoice_language', 'zh'))
+                if language:
+                    cmd += ['--language', language]
+                if self.cfg.get('sensevoice_itn', True):
+                    cmd += ['--itn']
+            self._log(f'asr: starting funasr sidecar '
+                      f'({self._funasr_model()}) ...')
+            # stderr stays inherited: model load progress/errors reach journald
+            self._proc = subprocess.Popen(cmd, stdout=None, stderr=None)
+            return self._wait_ready(timeout)
+
     def _wait_ready(self, timeout):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self._proc is not None and self._proc.poll() is not None:
-                self._log('asr: whisper-server exited during startup')
+                self._log(f'asr: {self.engine} server exited during startup')
                 self._proc = None
                 return False
             if self._ready(timeout=2):
-                self._log('asr: server ready')
+                self._log(f'asr: {self.engine} server ready')
                 return True
             time.sleep(0.3)
         return False
@@ -153,6 +222,14 @@ class Asr:
         if not wav_bytes:
             return ''
         wav_bytes = self._boost_quiet(wav_bytes)
+        if self.engine in ('paraformer', 'sensevoice'):
+            text = self._funasr_infer(wav_bytes)
+        else:
+            text = self._whisper_infer(wav_bytes)
+        text = text.strip()
+        return '' if _degenerate(text) else text
+
+    def _whisper_infer(self, wav_bytes: bytes) -> str:
         if not self.ensure_server():
             raise AsrError('ASR server unavailable')
         boundary = uuid.uuid4().hex
@@ -173,11 +250,21 @@ class Asr:
             headers={'Content-Type': f'multipart/form-data; boundary={boundary}'})
         try:
             with urllib.request.urlopen(req, timeout=180) as resp:
-                text = resp.read().decode('utf-8', 'replace')
+                return resp.read().decode('utf-8', 'replace')
         except Exception as e:  # noqa: BLE001
             raise AsrError(f'transcription failed: {e}') from e
-        text = text.strip()
-        return '' if _degenerate(text) else text
+
+    def _funasr_infer(self, wav_bytes: bytes) -> str:
+        if not self.ensure_server():
+            raise AsrError('funasr sidecar unavailable')
+        req = urllib.request.Request(
+            self._base_url() + '/transcribe', data=wav_bytes,
+            headers={'Content-Type': 'audio/wav'})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return resp.read().decode('utf-8', 'replace')
+        except Exception as e:  # noqa: BLE001
+            raise AsrError(f'funasr transcription failed: {e}') from e
 
     def transcribe_file(self, path: str):
         with open(path, 'rb') as f:
