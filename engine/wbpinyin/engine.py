@@ -15,7 +15,7 @@ Key bindings (Chinese mode)
 - Ctrl+Shift+M         toggle fullwidth/halfwidth output
 - Ctrl+Alt+V           toggle voice input (via wbpinyin voice daemon)
 - Space / Enter        commit current candidate, or raw buffer if none
-- 1-9                  pick candidate on the current page
+- 1-6                  pick candidate on the current page (6 per page)
 - Backspace / Escape   delete / clear buffer
 - PageUp/PageDown, -, =, [, ]   page candidates
 - Up/Down, Left/Right  move candidate cursor
@@ -60,7 +60,7 @@ _M_ALT = IBus.ModifierType.MOD1_MASK
 _M_SUPER = IBus.ModifierType.SUPER_MASK
 _M_RELEASE = IBus.ModifierType.RELEASE_MASK
 
-_PAGE_SIZE = 9
+_PAGE_SIZE = 6
 _CAND_CAP = 20
 _SHIFT_TAP_SECONDS = 0.3
 
@@ -210,6 +210,7 @@ class WbpinyinEngine(IBus.Engine):
         self._shift_time = 0.0
         self._shift_tap = False
         self._voice_active = False
+        self._voice_preview = ''
         self._wubi, self._pinyin = get_dicts()
 
     # ------------------------------------------------------------------ keys
@@ -294,7 +295,9 @@ class WbpinyinEngine(IBus.Engine):
                 self._commit_current_or_raw()
                 return True
             return False
-        # number selection while composing (1-9 pick within current page);
+        # number selection while composing (1-<page size> pick within the
+        # current page; digits beyond the page are consumed as no-ops so they
+        # never select an invisible candidate nor leak into the application);
         # an idle buffer must pass digits through to the application
         if 49 <= keyval <= 57:
             if buf and self._candidates:
@@ -302,7 +305,7 @@ class WbpinyinEngine(IBus.Engine):
                 page_size = self._lookup.get_page_size()
                 base = (self._lookup.get_cursor_pos() // page_size) * page_size
                 pos = base + idx
-                if pos < len(self._candidates):
+                if idx < page_size and pos < len(self._candidates):
                     self._commit_text(self._candidates[pos])
                 return True
 
@@ -378,6 +381,26 @@ class WbpinyinEngine(IBus.Engine):
                 return True
         return False
 
+    # ----------------------------------------------------- voice preview
+
+    def show_voice_preview(self, text):
+        """Interim voice transcription shown as preedit while holding to
+        talk (边说边上屏). Ignored while a composition buffer is active so
+        typing is never clobbered."""
+        if self._buffer:
+            return
+        self._voice_preview = text
+        if text:
+            self.update_preedit_text(
+                IBus.Text.new_from_string(text), len(text), True)
+        else:
+            self.update_preedit_text(IBus.Text.new_from_string(''), 0, False)
+
+    def clear_voice_preview(self):
+        self._voice_preview = ''
+        if not self._buffer:
+            self.update_preedit_text(IBus.Text.new_from_string(''), 0, False)
+
     # ----------------------------------------------------------- candidates
 
     def _compute_candidates(self):
@@ -413,19 +436,19 @@ class WbpinyinEngine(IBus.Engine):
 
         self._lookup.clear()
         for t in self._candidates:
-            self._lookup.append_candidate(IBus.Text.new_from_string(t))
+            self._lookup.append_candidate(
+                IBus.Text.new_from_string(self._display_for(t)))
         self._lookup.set_cursor_pos(0)
         self.update_lookup_table(self._lookup, bool(self._candidates))
+        # Candidates now carry their wubi code (_display_for); the pinyin
+        # reading display was removed as not useful for a wubi user. Clear
+        # any stale auxiliary text.
+        self.update_auxiliary_text(IBus.Text.new_from_string(''), False)
 
-        self._update_aux()
-
-    def _update_aux(self):
-        aux = ''
-        if self._candidates:
-            pos = self._lookup.get_cursor_pos()
-            if 0 <= pos < len(self._candidates):
-                aux = self._pinyin.reading(self._candidates[pos]) or ''
-        self.update_auxiliary_text(IBus.Text.new_from_string(aux), bool(aux))
+    def _display_for(self, text):
+        """Candidate text with its wubi code appended, e.g. '多 qqu'."""
+        code = self._wubi.code_of.get(text)
+        return f'{text} {code}' if code else text
 
     def _commit_current_or_raw(self):
         if self._candidates:
@@ -451,7 +474,6 @@ class WbpinyinEngine(IBus.Engine):
         moved = self._lookup.page_up() if direction < 0 else self._lookup.page_down()
         if moved:
             self.update_lookup_table(self._lookup, bool(self._candidates))
-            self._update_aux()
         # consume navigation keys while composing even at page boundaries,
         # so '=' etc. never leak into the application
         return True
@@ -462,7 +484,6 @@ class WbpinyinEngine(IBus.Engine):
         moved = self._lookup.cursor_up() if direction < 0 else self._lookup.cursor_down()
         if moved:
             self.update_lookup_table(self._lookup, bool(self._candidates))
-            self._update_aux()
         return True
 
     # vfuncs, in case the daemon/panel drives navigation directly

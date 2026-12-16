@@ -25,6 +25,7 @@ class WubiDict:
         self.texts = d['texts']
         self.weights = d['weights']
         self.top = d['top']
+        self.code_of = d.get('code_of', {})  # text -> shortest wubi code
         self._cache = {}
 
     def lookup(self, prefix, cap=10):

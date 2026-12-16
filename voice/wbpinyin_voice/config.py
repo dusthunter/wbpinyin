@@ -17,15 +17,40 @@ DEFAULTS = {
     'server_timeout': 60.0,
     'vad': True,
     'vad_model': '',
+    # silero speech probability; whisper's 0.5 default clips the onset of
+    # quiet speech (room noise floor here is ~22 RMS, so 0.35 is safe)
+    'vad_threshold': 0.35,
+    # whisper initial prompt: domain vocabulary so homophones land on the
+    # user's terms (候选/错字/语音输入) instead of lookalikes (侯选/措置/语言书)
+    # natural punctuated sentence: biases vocabulary AND punctuation style
+    # (whisper often drops punctuation on short quiet clips)
+    'asr_prompt': ('语音输入：候选词、词库、五笔编码、简码、拼音、输入法、'
+                   '上屏、提交、鼠标、中键、快捷键、顺序、词频、速度、体验、'
+                   '停顿、测试。识别结果自动添加标点符号。'),
+    # quiet-clip gain: clips whose loudest 0.1s RMS is below the target get
+    # scaled up (this laptop mic records speech around 200-900 peak RMS;
+    # ~865 decoded cleanly, 184-313 produced homophone errors)
+    'gain_target_rms': 800,
+    'gain_max': 6.0,
     # recording
     'sample_rate': 16000,
-    'silence_threshold': 400,
+    # tuned for a quiet laptop mic: speech here measured below 400 RMS,
+    # which made the silence detector miss it and cut hold sessions short
+    'silence_threshold': 150,
     # toggle-mode auto-stop: silence this long ends the recording
     'silence_timeout': 2.5,
-    # hold-to-talk backstop: even while held, this much silence ends it
-    'hold_silence_timeout': 5.0,
+    # hold-to-talk backstop: even while held, this much silence ends it;
+    # generous so thinking pauses mid-sentence don't cut the recording
+    'hold_silence_timeout': 15.0,
     'min_duration': 0.4,
     'max_duration': 60.0,
+    # seconds of audio kept from just before the button press (ring buffer)
+    'pre_roll': 0.3,
+    # live preview while holding (边说边上屏): interim transcription shown
+    # as engine preedit every preview_interval seconds
+    'voice_preview': True,
+    'preview_interval': 1.5,
+    'preview_min_seconds': 1.0,
     'beep': True,
     # engine fallback
     'engine_name': 'wbpinyin',

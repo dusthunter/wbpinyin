@@ -5,7 +5,9 @@ Run with --ibus when launched by ibus-daemon (normal operation); without
 arguments it registers the component directly for debugging.
 """
 
+import os
 import sys
+import time
 
 import gi
 gi.require_version('IBus', '1.0')
@@ -70,6 +72,7 @@ class IMApp:
             _eng._STATS['insert'] += 1
             if engine is not None and text:
                 try:
+                    engine.clear_voice_preview()
                     engine.commit_text(IBus.Text.new_from_string(text))
                     ok = True
                     _eng._STATS['insert_ok'] += 1
@@ -80,6 +83,15 @@ class IMApp:
             _log(f'IPC insert: current_set={engine is not None} '
                  f'text={text[:20]!r} ok={ok}')
             return {'ok': ok}
+        if cmd == 'preview':
+            text = obj.get('text', '')
+            engine = WbpinyinEngine.current
+            _log(f'IPC preview: current_set={engine is not None} '
+                 f'text={text[:20]!r}')
+            if engine is not None:
+                engine.show_voice_preview(text)
+                return {'ok': True}
+            return {'ok': False}
         if cmd == 'state':
             from . import engine as _eng
             return {
@@ -89,8 +101,19 @@ class IMApp:
         return {'ok': False, 'error': f'unknown command: {cmd}'}
 
 
+_LOG_FILE = os.path.expanduser('~/.cache/wbpinyin/engine.log')
+
+
 def _log(msg):
     print(f'[wbpinyin] {msg}', file=sys.stderr, flush=True)
+    # engine stderr is not captured by journald; mirror to the same log
+    # file engine.py uses so IPC activity is diagnosable after the fact
+    try:
+        os.makedirs(os.path.dirname(_LOG_FILE), exist_ok=True)
+        with open(_LOG_FILE, 'a', encoding='utf-8') as f:
+            f.write(f'{time.strftime("%H:%M:%S")} {msg}\n')
+    except OSError:
+        pass
 
 
 def main():

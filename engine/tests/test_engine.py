@@ -90,6 +90,15 @@ def main():
     e.press(eng._K_KP_ENTER)
     check('wubi: k+KP_Enter commits 中', e.committed == ['中'], str(e.committed))
 
+    # ---- candidate display carries the wubi code (pinyin aux removed)
+    e = fresh()
+    check('display: 我 -> "我 q"', e._display_for('我') == '我 q',
+          e._display_for('我'))
+    check('display: 办理 -> "办理 lwgj"',
+          e._display_for('办理') == '办理 lwgj', e._display_for('办理'))
+    check('display: text without wubi code stays bare',
+          e._display_for('龘龘') == '龘龘', e._display_for('龘龘'))
+
     # ---- number selection (while composing)
     e = fresh()
     e.type_str('q')
@@ -102,6 +111,12 @@ def main():
     second = e._candidates[1]
     e.press(50)  # '2'
     check('number: q+2 picks second', e.committed == [second], str(e.committed))
+
+    e = fresh()
+    e.type_str('q')
+    handled = e.press(55)  # '7': beyond the 6-per-page size, must not commit
+    check('number: digit beyond page size is a no-op',
+          handled is True and not e.committed, str(e.committed))
 
     # ---- pinyin paths
     e = fresh()
@@ -226,11 +241,12 @@ def main():
     e = fresh()
     e.type_str('q')
     n = len(e._candidates)
-    check('q has >9 candidates for paging', n > 9, str(n))
+    check('q has more than one page of candidates', n > eng._PAGE_SIZE, str(n))
     e.press(eng._K_PAGE_DOWN)
-    check('Page_Down moves cursor to page 2', e._lookup.get_cursor_pos() == 9,
+    check('Page_Down moves cursor to page 2',
+          e._lookup.get_cursor_pos() == eng._PAGE_SIZE,
           str(e._lookup.get_cursor_pos()))
-    expect = e._candidates[9]
+    expect = e._candidates[eng._PAGE_SIZE]
     e.press(eng._K_SPACE)
     check('space commits page-2 candidate', e.committed == [expect],
           f'{e.committed} vs {expect}')
@@ -340,6 +356,18 @@ def main():
           eng.parse_voice_combo('ctrl+bogus+v') is None)
     check('unknown key rejected',
           eng.parse_voice_combo('ctrl+alt+fn9') is None)
+
+    # ---- voice live preview (interim text via preedit while holding)
+    e = fresh()
+    e.show_voice_preview('测试文本')
+    check('voice preview stored', e._voice_preview == '测试文本')
+    e.type_str('q')
+    e.show_voice_preview('ignored')
+    check('voice preview ignored while composing',
+          e._voice_preview == '测试文本')
+    e.press(eng._K_ESCAPE)
+    e.clear_voice_preview()
+    check('clear voice preview', e._voice_preview == '')
 
     # ---- EN mode ignores composition keys
     e = fresh()

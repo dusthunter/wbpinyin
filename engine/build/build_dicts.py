@@ -217,11 +217,22 @@ def _finish_wubi(entries, out_path, total, skipped):
         ranked = [t for t, _ in sorted(best.items(), key=lambda kv: kv[1])[:TOP_N]]
         top[pfx] = ranked
 
+    # shortest wubi code per text, shown after each candidate (ties: higher
+    # weight first, then alphabetical, for determinism)
+    best_code = {}
+    for (code, text), w in entries.items():
+        cand = (len(code), -w, code)
+        cur = best_code.get(text)
+        if cur is None or cand < cur[0]:
+            best_code[text] = (cand, code)
+    code_of = {t: c for t, (_, c) in best_code.items()}
+
     data = {
         'codes': codes,
         'texts': texts,
         'weights': weights,
         'top': top,
+        'code_of': code_of,
     }
     with open(out_path, 'wb') as f:
         pickle.dump(data, f, protocol=4)

@@ -1,5 +1,7 @@
 """whisper-server lifecycle and transcription client (HTTP, localhost)."""
 
+import array
+import io
 import os
 import socket
 import subprocess
@@ -7,6 +9,9 @@ import threading
 import time
 import urllib.request
 import uuid
+import wave
+
+from .recorder import pcm_to_wav, rms_s16
 
 
 class AsrError(RuntimeError):
@@ -66,9 +71,15 @@ class Asr:
             cmd = [bin_path, '-m', model,
                    '--host', self.cfg['host'], '--port', str(self.cfg['port']),
                    '-l', str(self.cfg.get('language', 'auto'))]
+            prompt = str(self.cfg.get('asr_prompt', '')).strip()
+            if prompt:
+                cmd += ['--prompt', prompt]
             vad_model = self.cfg.get('vad_model', '')
             if self.cfg.get('vad', True) and vad_model and os.path.exists(vad_model):
                 cmd += ['--vad', '-vm', vad_model]
+                vad_threshold = self.cfg.get('vad_threshold')
+                if vad_threshold is not None:
+                    cmd += ['--vad-threshold', str(vad_threshold)]
             public_dir = self.cfg.get('public_dir', '')
             if public_dir and os.path.isdir(public_dir):
                 cmd += ['--public', public_dir]
@@ -102,10 +113,46 @@ class Asr:
 
     # -- transcription ----------------------------------------------------
 
+    def _boost_quiet(self, wav: bytes):
+        """Scale up clips recorded too quiet.
+
+        On this laptop mic, quiet speech peaks around 184-313 RMS and
+        decodes into homophone errors, while ~865 decodes cleanly; clips
+        below the target are boosted (capped) toward it before inference.
+        """
+        target = float(self.cfg.get('gain_target_rms', 800))
+        max_gain = float(self.cfg.get('gain_max', 6.0))
+        if len(wav) < 44 + 3200 or wav[:4] != b'RIFF':
+            return wav
+        try:
+            with wave.open(io.BytesIO(wav), 'rb') as w:
+                rate = w.getframerate()
+                pcm = w.readframes(w.getnframes())
+        except (wave.Error, EOFError):
+            return wav
+        chunk = max(2, int(rate * 0.1) * 2)
+        peak = 0.0
+        for i in range(0, len(pcm) - chunk + 1, chunk):
+            r = rms_s16(pcm[i:i + chunk])
+            if r > peak:
+                peak = r
+        if peak <= 0 or peak >= target:
+            return wav
+        gain = min(target / peak, max_gain)
+        n = len(pcm) - len(pcm) % 2
+        samples = array.array('h')
+        samples.frombytes(pcm[:n])
+        boosted = array.array('h', [
+            max(-32768, min(32767, int(s * gain))) for s in samples])
+        self._log(f'audio boosted x{gain:.1f} (peak_rms {peak:.0f} '
+                  f'-> target {target:.0f})')
+        return pcm_to_wav(boosted.tobytes(), rate)
+
     def transcribe(self, wav_bytes: bytes):
         """Transcribe 16k mono WAV bytes; returns recognized text ('' if none)."""
         if not wav_bytes:
             return ''
+        wav_bytes = self._boost_quiet(wav_bytes)
         if not self.ensure_server():
             raise AsrError('ASR server unavailable')
         boundary = uuid.uuid4().hex
@@ -137,6 +184,5 @@ class Asr:
             data = f.read()
         # accept raw s16le by wrapping into WAV when the file has no RIFF header
         if not data[:4] == b'RIFF':
-            from .recorder import pcm_to_wav
             data = pcm_to_wav(data, int(self.cfg.get('sample_rate', 16000)))
         return self.transcribe(data)

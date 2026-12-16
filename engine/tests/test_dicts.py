@@ -41,6 +41,13 @@ def main():
     deep = w.lookup('wgk', 5)
     check('wubi wgk non-empty', len(deep) > 0, str(deep))
 
+    # --- code display map: text -> shortest wubi code (shown after candidates)
+    check('code_of 我 is q', w.code_of.get('我') == 'q', str(w.code_of.get('我')))
+    check('code_of 的 is r (shortest of r/rqy/rqyy)',
+          w.code_of.get('的') == 'r', str(w.code_of.get('的')))
+    check('code_of 办理 is lwgj', w.code_of.get('办理') == 'lwgj',
+          str(w.code_of.get('办理')))
+
     # --- pinyin: word lookup, incremental prefix, single chars
     check('pinyin zhongguo top 中国', p.lookup('zhongguo', 5)[0] == '中国',
           str(p.lookup('zhongguo', 5)))

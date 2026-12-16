@@ -26,7 +26,7 @@ from . import config
 from .asr import Asr, AsrError
 from .evdev_mouse import MouseKeyListener, button_label
 from .ipc import DAEMON_SOCK, ENGINE_SOCK, UnixLineServer, unix_call
-from .recorder import Recorder
+from .recorder import Recorder, pcm_to_wav
 
 _LOG_DOMAIN = 'wbpinyin-voice'
 # one physical Ctrl+Alt+V press can arrive twice (GNOME global shortcut and
@@ -117,6 +117,7 @@ class VoiceDaemon:
         signal.signal(signal.SIGINT, self._on_term)
         if self.cfg.get('mouse_enabled', True):
             self._mouse.start()
+        self.recorder.start_capture()
         self.warm_asr()
         _log('daemon started')
         GLib.MainLoop().run()
@@ -124,6 +125,7 @@ class VoiceDaemon:
     def _on_term(self, signum, frame):
         _log('terminating')
         self._mouse.stop()
+        self.recorder.shutdown()
         self.asr.stop_server()
         os._exit(0)
 
@@ -165,6 +167,8 @@ class VoiceDaemon:
         self.state = 'recording'
         self.last_error = ''
         self._play('start')
+        if self.cfg.get('voice_preview', True):
+            threading.Thread(target=self._preview_loop, daemon=True).start()
         _log('recording started')
         return 'recording'
 
@@ -174,6 +178,34 @@ class VoiceDaemon:
         self._play('stop')
         _log('recording stopped')
         return 'stopping'
+
+    def _preview_loop(self):
+        """Live preview while holding (边说边上屏): every preview_interval
+        seconds transcribe the audio collected so far and show it as engine
+        preedit; the final pass after release commits the definitive text."""
+        interval = float(self.cfg.get('preview_interval', 1.5))
+        rate = int(self.cfg['sample_rate'])
+        min_bytes = int(rate * float(
+            self.cfg.get('preview_min_seconds', 1.0))) * 2
+        while self.state == 'recording':
+            time.sleep(interval)
+            if self.state != 'recording':
+                break
+            pcm = self.recorder.snapshot()
+            if len(pcm) < min_bytes:
+                continue
+            try:
+                text = self.asr.transcribe(pcm_to_wav(pcm, rate))
+            except Exception:  # noqa: BLE001
+                continue
+            if text and self.state == 'recording':
+                try:
+                    resp = unix_call(ENGINE_SOCK,
+                                     {'cmd': 'preview', 'text': text},
+                                     timeout=8.0)
+                    _log(f'preview sent: {text[:30]!r} ok={resp.get("ok")}')
+                except Exception as e:  # noqa: BLE001
+                    _log(f'preview send failed: {e}')
 
     def toggle(self):
         with self._lock:
@@ -205,7 +237,9 @@ class VoiceDaemon:
 
     def _on_recording_complete(self, wav, reason):
         # runs on the recorder thread
-        _log(f'recording ended ({reason}, {len(wav)} bytes)')
+        _log(f'recording ended ({reason}, {len(wav)} bytes, '
+             f'peak_rms={self.recorder.last_peak_rms:.0f}, '
+             f'voice_threshold={self.cfg["silence_threshold"]})')
         if len(wav) <= 44 + 12800:  # under ~0.4s: key tap / noise, skip ASR
             with self._lock:
                 self.state = 'idle'
@@ -232,6 +266,12 @@ class VoiceDaemon:
         finally:
             with self._lock:
                 self.state = 'idle'
+            # clear any leftover live preview (also covers empty transcripts)
+            try:
+                unix_call(ENGINE_SOCK, {'cmd': 'preview', 'text': ''},
+                          timeout=2.0)
+            except Exception:  # noqa: BLE001
+                pass
 
     # -- text injection -----------------------------------------------------
 
