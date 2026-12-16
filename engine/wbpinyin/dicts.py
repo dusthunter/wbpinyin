@@ -41,9 +41,7 @@ class WubiDict:
         hi = bisect_left(self.codes, prefix + _GT)
         best = {}
         for i in range(lo, hi):
-            code = self.codes[i]
-            # entries whose code is exactly this length outrank longer ones
-            score = self.weights[i] * (2 if len(code) == len(prefix) else 1)
+            score = self.weights[i]
             text = self.texts[i]
             if text not in best or score > best[text]:
                 best[text] = score

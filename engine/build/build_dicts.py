@@ -204,7 +204,7 @@ def _finish_wubi(entries, out_path, total, skipped):
         exact = None
         for i in range(lo, hi):
             code = codes[i]
-            score = weights[i] * (2 if len(code) == len(pfx) else 1)
+            score = weights[i]
             text = texts[i]
             if text not in best or score > best[text]:
                 best[text] = score
