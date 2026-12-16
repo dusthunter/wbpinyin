@@ -2,7 +2,11 @@
 
 AI 时代，「拿到答案」不再难，难的是把脑子里的东西表达给机器——打字成了人机协作的瓶颈，而在 Ubuntu 上做应用、做研究的人几乎每天都撞在这一步上。wbpinyin 想把这一步做快、做舒服：五笔用户保住原码表的手感，拼音用户有全词库兜底，不想打字、不便打字时按住键说话——三条路同一个终点：以思考的速度出字。全程本地推理、全程离线、开源。
 
-English: [README_en.md](README_en.md) · 面向 Linux（GNOME/Wayland，ibus）的主力输入法：
+English: [README_en.md](README_en.md)
+
+国内镜像（Gitee）: https://gitee.com/dusthunter/wbpinyin
+
+面向 Linux（GNOME/Wayland，ibus）的主力输入法：
 
 - **五笔 86 + 拼音混输**：默认五笔取码，不会打的字直接拼拼音，无需切换模式；
   支持 `xi'an` 式隔音符。词库为极点五笔86词库（13.6万条，极爽词库词频）
