@@ -61,18 +61,32 @@ class IMApp:
         self.mainloop.quit()
 
     def _on_ipc(self, sock, obj):
-        if obj.get('cmd') == 'insert':
+        cmd = obj.get('cmd')
+        if cmd == 'insert':
             text = obj.get('text', '')
             ok = False
             engine = WbpinyinEngine.current
+            from . import engine as _eng
+            _eng._STATS['insert'] += 1
             if engine is not None and text:
                 try:
                     engine.commit_text(IBus.Text.new_from_string(text))
                     ok = True
+                    _eng._STATS['insert_ok'] += 1
                 except Exception as e:  # noqa: BLE001
                     _log(f'InsertText failed: {e}')
+            else:
+                _eng._STATS['insert_no_current'] += 1
+            _log(f'IPC insert: current_set={engine is not None} '
+                 f'text={text[:20]!r} ok={ok}')
             return {'ok': ok}
-        return {'ok': False, 'error': f'unknown command: {obj.get("cmd")}'}
+        if cmd == 'state':
+            from . import engine as _eng
+            return {
+                'current_set': WbpinyinEngine.current is not None,
+                'stats': dict(_eng._STATS),
+            }
+        return {'ok': False, 'error': f'unknown command: {cmd}'}
 
 
 def _log(msg):

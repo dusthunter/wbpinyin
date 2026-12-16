@@ -21,12 +21,22 @@ Key bindings (Chinese mode)
 - Up/Down, Left/Right  move candidate cursor
 """
 
+import os
 import time
 
 from gi.repository import GLib, IBus
 
 from .dicts import PinyinDict, WubiDict
 from .ipc import DAEMON_SOCK, unix_call
+
+# Diagnostic state tracking (voice-insertion debugging). Counters and a log
+# file let us see, after the fact, whether focus reached the engine and what
+# happened at each voice insert.
+_STATS = {
+    'focus_in': 0, 'focus_out': 0, 'reset': 0, 'disable': 0,
+    'insert': 0, 'insert_ok': 0, 'insert_no_current': 0,
+}
+_LOG_FILE = os.path.expanduser('~/.cache/wbpinyin/engine.log')
 
 # keyvals (verified against IBus 1.5 introspection)
 _K_A = 97
@@ -472,26 +482,47 @@ class WbpinyinEngine(IBus.Engine):
 
     def do_focus_in(self):
         WbpinyinEngine.current = self
+        _STATS['focus_in'] += 1
+        _log(f'focus_in: current set (focus_in=#{_STATS["focus_in"]})')
 
     def do_focus_out(self):
+        _STATS['focus_out'] += 1
+        _log(f'focus_out (focus_out=#{_STATS["focus_out"]}, '
+             f'current_is_self={WbpinyinEngine.current is self})')
         if self._buffer or self._candidates:
             self._buffer = ''
             self._update()
 
     def do_reset(self):
+        # NOTE: reset only clears the composition state; the engine instance
+        # stays valid and can still commit. GTK4 apps fire reset frequently on
+        # interaction, so clearing `current` here made voice insertion fail
+        # whenever it landed in a post-reset window. Keep `current` sticky and
+        # only clear it on disable (engine truly turned off).
+        _STATS['reset'] += 1
         self._buffer = ''
         self._candidates = []
         self._update()
-        if WbpinyinEngine.current is self:
-            WbpinyinEngine.current = None
+        _log(f'reset (reset=#{_STATS["reset"]}, current kept='
+             f'{WbpinyinEngine.current is not None})')
 
     def do_disable(self):
+        _STATS['disable'] += 1
+        cleared = WbpinyinEngine.current is self
         self._buffer = ''
         self._update()
-        if WbpinyinEngine.current is self:
+        if cleared:
             WbpinyinEngine.current = None
+        _log(f'disable (disable=#{_STATS["disable"]}, current_cleared={cleared})')
 
 
 def _log(msg):
     import sys
-    print(f'[wbpinyin] {msg}', file=sys.stderr, flush=True)
+    line = f'[wbpinyin] {msg}'
+    print(line, file=sys.stderr, flush=True)
+    try:
+        os.makedirs(os.path.dirname(_LOG_FILE), exist_ok=True)
+        with open(_LOG_FILE, 'a', encoding='utf-8') as f:
+            f.write(f'{time.strftime("%H:%M:%S")} {msg}\n')
+    except OSError:
+        pass
