@@ -111,6 +111,8 @@ if [ "$VOICE_OK" = 1 ]; then
         || warn "voice daemon failed to start (journalctl --user -u wbpinyin-voice)"
 else
     say "skipping voice service (ASR not ready)"
+    echo "Voice input needs an ASR engine; one-command setup (FunASR Paraformer:"
+    echo "venv + model download + config + service):  setup/setup-voice.sh"
 fi
 
 # ------------------------------------------------------------------ input source
@@ -197,5 +199,7 @@ fi
 say "done"
 cat <<EOF
 Switch to the new IME: Super+Space (or the GNOME top-bar menu), pick 五笔拼音.
-Voice input: Ctrl+Alt+V anywhere (start speaking, press again or pause to stop).
+Voice input: hold Ctrl+Alt+V to speak, release to commit.
+(If voice was skipped during install: run setup/setup-voice.sh, then
+ wbpinyin-voice probe --set to optionally pick a mouse button.)
 EOF

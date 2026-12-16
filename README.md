@@ -82,13 +82,14 @@ venv 解释器、`funasr_punc`/`funasr_vad` 标点与 VAD 模型、
 ## 安装
 
 ```bash
-./setup/install.sh        # 需要 sudo（仅安装 ibus 组件 XML 一步）
+./setup/install.sh        # 输入法本体；需要 sudo（仅安装 ibus 组件 XML 一步）
+./setup/setup-voice.sh    # 语音输入（可选，一条命令）：FunASR venv + 模型 + 配置 + 服务
 ```
 
 脚本是幂等的，可重复执行。完成后：
 
 - Super+Space 切换到「五笔拼音」；
-- Ctrl+Alt+V 试用语音输入。
+- 按住 Ctrl+Alt+V 说话（或 `wbpinyin-voice probe --set` 选鼠标键）。
 
 卸载：`./setup/uninstall.sh`（保留 `~/.config/wbpinyin` 配置）。
 
@@ -117,7 +118,7 @@ voice/
 setup/
 ├── fetch-data.sh             # 词库源下载
 ├── install.sh / uninstall.sh
-├── setup-funasr.sh           # FunASR 引擎环境（venv+依赖+模型，可选）
+├── setup-voice.sh           # 语音引擎一键安装（FunASR venv+模型+配置+服务）
 └── wbpinyin-voice.service    # systemd 用户服务
 data/                         # 词库源文件（gitignore）
 third_party/                  # whisper.cpp + 模型 + paraformer-venv（gitignore）
@@ -145,13 +146,17 @@ wbpinyin-voice` 生效。引擎皆为本地 HTTP sidecar，守护进程零依赖
 | `sensevoice` | SenseVoiceSmall + ct-punc + fsmn-vad | 多语折中；ITN 必须关（与 ct-punc 标点冲突） |
 
 FunASR 系（paraformer/sensevoice）共用 `funasr_server.py` sidecar（端口
-27184，独立 venv `third_party/paraformer-venv`），环境一键搭建：
+27184，独立 venv `third_party/paraformer-venv`）。语音一键安装（先跑
+install.sh）：
 
 ```bash
-./setup/setup-funasr.sh    # venv + torch/funasr/torchaudio + 双模型预下载
+./setup/setup-voice.sh    # venv + torch（自动识别 CPU/GPU）+ paraformer 模型
+                          # + 自动配置 voice.json + 启用服务
 ```
 
-并在 `voice.json` 配置 `"funasr_python": "<repo>/third_party/paraformer-venv/bin/python"`。
+脚本自动写好 `voice.json`（`asr_engine=paraformer`、`funasr_python`）并启用守护
+进程；切换 sensevoice 只需改 `voice.json` 的 `asr_engine`（sidecar 首次使用会
+自动下载对应模型）。
 
 ### whisper 引擎
 
