@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+echo
+echo "wbpinyin system files installed."
+echo "As your regular user, finish with:"
+echo "  wbpinyin-setup                          # input source + hotkey + ibus restart"
+echo "  /usr/lib/wbpinyin/setup/setup-voice.sh  # optional: voice input"
+echo
+exit 0

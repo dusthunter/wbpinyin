@@ -10,7 +10,12 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV="$ROOT/third_party/paraformer-venv"
+# writable checkout -> venv inside it; system install (deb, read-only) -> user venv
+if [ -w "$ROOT" ]; then
+    VENV="$ROOT/third_party/paraformer-venv"
+else
+    VENV="$HOME/.local/lib/wbpinyin-voice-venv"
+fi
 PYVER=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
 
 say()  { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
@@ -18,8 +23,10 @@ warn() { printf '\033[33mWARN:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
-[ -x "$HOME/.local/lib/wbpinyin/voice/wbpinyin-voice" ] \
-    || die "run setup/install.sh first (voice files not installed)"
+if [ ! -x "$HOME/.local/lib/wbpinyin/voice/wbpinyin-voice" ] && \
+   [ ! -x /usr/bin/wbpinyin-voice ]; then
+    die "voice files not installed (run setup/install.sh or install the deb)"
+fi
 
 # ------------------------------------------------------------------ venv
 say "preparing python venv"

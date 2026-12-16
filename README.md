@@ -86,6 +86,13 @@ venv 解释器、`funasr_punc`/`funasr_vad` 标点与 VAD 模型、
 ./setup/setup-voice.sh    # 语音输入（可选，一条命令）：FunASR venv + 模型 + 配置 + 服务
 ```
 
+Ubuntu/Debian 用户也可以直接装 deb 包（依赖自动解析；从 Releases 下载）：
+
+```bash
+sudo apt install ./ibus-wbpinyin_0.1_all.deb
+wbpinyin-setup                          # 一次性桌面配置（输入源 + 热键）
+```
+
 脚本是幂等的，可重复执行。完成后：
 
 - Super+Space 切换到「五笔拼音」；

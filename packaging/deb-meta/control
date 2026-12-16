@@ -1,0 +1,13 @@
+Package: ibus-wbpinyin
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3-gi, gir1.2-ibus-1.0, ibus, pipewire-bin, libglib2.0-bin
+Maintainer: dusthunter <dusthunter@126.com>
+Homepage: https://github.com/dusthunter/wbpinyin
+Description: Wubi 86 + Pinyin input method for ibus with offline voice input
+ Linux (GNOME/Wayland) Wubi-86 + Pinyin mixed input method; candidate ordering
+ matches Jidian Wubi 86. Optional local offline voice input (hold-to-talk;
+ paraformer/whisper/sensevoice engines). The microphone is only open while
+ the voice key is held. GPL-3.0.
