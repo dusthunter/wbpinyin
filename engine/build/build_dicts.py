@@ -201,21 +201,20 @@ def _finish_wubi(entries, out_path, total, skipped):
         if hi <= lo:
             continue
         best = {}
-        exact = None
         for i in range(lo, hi):
             code = codes[i]
-            score = weights[i]
             text = texts[i]
-            if text not in best or score > best[text]:
-                best[text] = score
-            if len(pfx) == 1 and code == pfx:
-                exact = text
-        pairs = [(s, t) for t, s in best.items()]
-        ranked = [t for _, t in heapq.nlargest(TOP_N, pairs)]
-        if exact and (not ranked or ranked[0] != exact):
-            # 简码优先: for single-key input the 一级简码 character leads,
-            # matching Wubi IME convention (and the user's muscle memory)
-            ranked = [exact] + [t for t in ranked if t != exact]
+            # ibus-table best_candidates ranking: exact code match leads with
+            # hard priority, then freq desc, len(code) asc, code alphabetical,
+            # first-char codepoint. Dedup per text keeping its best entry.
+            # (For a 1-key prefix the exact entry is the 一级简码 char, so
+            # 简码优先 falls out naturally.)
+            key = (0 if code == pfx else 1,
+                   -weights[i], len(code), code, ord(text[0]))
+            cur = best.get(text)
+            if cur is None or key < cur:
+                best[text] = key
+        ranked = [t for t, _ in sorted(best.items(), key=lambda kv: kv[1])[:TOP_N]]
         top[pfx] = ranked
 
     data = {

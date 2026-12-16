@@ -28,7 +28,13 @@ class WubiDict:
         self._cache = {}
 
     def lookup(self, prefix, cap=10):
-        """Ordered candidate texts for a code prefix (len 1-4)."""
+        """Ordered candidate texts for a code prefix (len 1-4).
+
+        Ranking mirrors ibus-table's ``best_candidates`` (the reference used
+        by 极点五笔86 / table:wubi-jidian86): an entry whose code *exactly*
+        equals the typed prefix leads with hard priority, the rest by freq
+        desc, then len(code) asc, code alphabetical, first-char codepoint.
+        """
         if not prefix or len(prefix) > 4:
             return []
         if len(prefix) <= 2:
@@ -41,11 +47,14 @@ class WubiDict:
         hi = bisect_left(self.codes, prefix + _GT)
         best = {}
         for i in range(lo, hi):
-            score = self.weights[i]
+            code = self.codes[i]
             text = self.texts[i]
-            if text not in best or score > best[text]:
-                best[text] = score
-        res = [t for t, _ in heapq.nlargest(cap * 2, best.items(), key=lambda kv: kv[1])]
+            key = (0 if code == prefix else 1,
+                   -self.weights[i], len(code), code, ord(text[0]))
+            cur = best.get(text)
+            if cur is None or key < cur:
+                best[text] = key
+        res = [t for t, _ in sorted(best.items(), key=lambda kv: kv[1])]
         if len(self._cache) > 4096:
             self._cache.clear()
         self._cache[prefix] = res
