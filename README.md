@@ -190,3 +190,7 @@ curl -L -o third_party/models/ggml-large-v3-turbo.bin \
 - 无用户词频学习/自定义短语（后续）。
 - 模糊音（zh/z 等）未开启（后续可加配置）。
 - 全角模式只影响上屏文本，编码串始终半角。
+
+## 许可证
+
+GPL-3.0（见 LICENSE 文件；ibus 组件元数据按 GPL-3.0-or-later 声明）。
