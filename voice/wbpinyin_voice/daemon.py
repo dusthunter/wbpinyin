@@ -117,7 +117,6 @@ class VoiceDaemon:
         signal.signal(signal.SIGINT, self._on_term)
         if self.cfg.get('mouse_enabled', True):
             self._mouse.start()
-        self.recorder.start_capture()
         self.warm_asr()
         _log('daemon started')
         GLib.MainLoop().run()
@@ -125,7 +124,6 @@ class VoiceDaemon:
     def _on_term(self, signum, frame):
         _log('terminating')
         self._mouse.stop()
-        self.recorder.shutdown()
         self.asr.stop_server()
         os._exit(0)
 

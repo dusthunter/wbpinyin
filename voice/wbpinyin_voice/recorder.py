@@ -1,15 +1,11 @@
-"""Microphone recording via a persistent PipeWire capture stream.
+"""Microphone recording via PipeWire, started on demand.
 
-pw-record is spawned once at daemon start and runs continuously: while
-idle, its chunks land in a small ring buffer (the pre-roll); while a
-session is active they accumulate into the session buffer. This removes
-the ~100-200 ms process-start dead zone that used to swallow the first
-words after the button press; the pre-roll also keeps the audio from
-just before the press.
-
-Sessions are bracketed by start()/stop(); on_complete(wav, reason) is
-always invoked from the reader thread, preserving the daemon's state
-machine ordering (stopping -> transcribing).
+Recording begins when the voice key is pressed and ends on release: the
+microphone is open only during an actual session. This is the
+privacy-first default for the public release — no always-on capture, no
+permanent mic indicator. The press-to-capture latency is the PipeWire
+stream start (tens of ms, measured); the start beep cues the user, and
+VAD/gain preprocessing compensate for quiet onsets.
 """
 
 import array
@@ -19,7 +15,6 @@ import subprocess
 import threading
 import time
 import wave
-from collections import deque
 
 _CHUNK_SECONDS = 0.1
 
@@ -44,34 +39,55 @@ def rms_s16(data: bytes) -> float:
 
 
 class Recorder:
-    """Persistent-capture recorder; see the module docstring."""
+    """Records from the default microphone on demand; on_complete(wav_bytes,
+    reason) is invoked from the reader thread when recording ends."""
 
     def __init__(self, cfg, on_complete):
         self._cfg = cfg
         self._on_complete = on_complete
         self._proc = None
+        self._pcm = bytearray()
+        self._stop_event = threading.Event()
         self._thread = None
-        self._lock = threading.Lock()
-        self._shutting_down = False
-        self._ring = deque()      # idle: last pre_roll seconds of chunks
-        self._pcm = bytearray()   # active session audio
-        self._session = None      # session state dict while recording
-        self._pending = None      # (pcm, reason) awaiting delivery
+        self._silence_override = None
         self.recording = False
         self.last_peak_rms = 0.0
 
-    # -- capture stream ---------------------------------------------------
-
-    def start_capture(self):
-        """Spawn the persistent reader thread (call once at daemon start)."""
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._thread = threading.Thread(target=self._capture_loop,
+    def start(self, silence_timeout=None):
+        """Spawn the capture stream now; False if a session is running."""
+        if self.recording:
+            return False
+        rate = int(self._cfg['sample_rate'])
+        self._silence_override = silence_timeout
+        self._proc = subprocess.Popen(
+            ['pw-record', '--rate', str(rate), '--channels', '1',
+             '--format', 's16', '-'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self._pcm = bytearray()
+        self._stop_event.clear()
+        self.recording = True
+        self._thread = threading.Thread(target=self._run, args=(rate,),
                                         daemon=True)
         self._thread.start()
+        return True
 
-    def shutdown(self):
-        self._shutting_down = True
+    def stop(self):
+        """Request a stop; the reader thread delivers the audio via callback."""
+        if not self.recording:
+            return False
+        self._stop_event.set()
+        self._terminate()
+        return True
+
+    def snapshot(self):
+        """Audio collected so far in the active session (live preview).
+
+        A plain bytes() copy of the bytearray is atomic under the GIL, so
+        the preview thread can sample it while the reader extends it.
+        """
+        return bytes(self._pcm)
+
+    def _terminate(self):
         proc = self._proc
         if proc is not None and proc.poll() is None:
             try:
@@ -79,122 +95,50 @@ class Recorder:
             except OSError:
                 pass
 
-    def _capture_loop(self):
-        while not self._shutting_down:
-            try:
-                self._proc = subprocess.Popen(
-                    ['pw-record',
-                     '--rate', str(int(self._cfg['sample_rate'])),
-                     '--channels', '1', '--format', 's16', '-'],
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            except (OSError, ValueError):
-                time.sleep(1.0)
-                continue
-            self._read_stream()
-            if self._shutting_down:
-                break
-            # the stream ended (device removal / suspend): respawn shortly;
-            # ring and session state survive, so voice keeps working
-            time.sleep(0.5)
-
-    def _read_stream(self):
-        proc = self._proc
-        if proc is None or proc.stdout is None:
-            return
-        rate = int(self._cfg['sample_rate'])
+    def _run(self, rate):
         chunk_bytes = int(rate * _CHUNK_SECONDS) * 2
         threshold = float(self._cfg['silence_threshold'])
-        ring_max = max(1, int(float(self._cfg.get('pre_roll', 0.3))
-                              / _CHUNK_SECONDS))
-        while not self._shutting_down:
-            data = proc.stdout.read(chunk_bytes)
-            if not data:
-                break
-            now = time.monotonic()
-            with self._lock:
-                if self._session is not None:
-                    self._feed_session(now, threshold, data)
-                if self._session is None:
-                    # idle (or a session just closed): keep the tail only
-                    self._ring.append(data)
-                    while len(self._ring) > ring_max:
-                        self._ring.popleft()
-                pending, self._pending = self._pending, None
-            if pending is not None:
-                pcm, reason = pending
-                wav = pcm_to_wav(pcm, rate) if pcm else b''
+        silence_limit = (float(self._silence_override)
+                         if self._silence_override is not None
+                         else float(self._cfg['silence_timeout']))
+        min_dur = float(self._cfg['min_duration'])
+        max_dur = float(self._cfg['max_duration'])
+        reason = 'manual'
+        start_t = time.monotonic()
+        last_voice = 0.0
+        peak = 0.0
+        try:
+            while not self._stop_event.is_set():
+                data = self._proc.stdout.read(chunk_bytes)
+                if not data:
+                    break
+                self._pcm.extend(data)
+                now = time.monotonic() - start_t
+                r = rms_s16(data)
+                if r > peak:
+                    peak = r
+                if r >= threshold:
+                    last_voice = now
+                elif now - last_voice >= silence_limit and now >= min_dur:
+                    reason = 'silence'
+                    break
+                if now >= max_dur:
+                    reason = 'max'
+                    break
+        finally:
+            self.recording = False
+            self.last_peak_rms = peak
+            self._terminate()
+            proc = self._proc
+            if proc is not None:
                 try:
-                    self._on_complete(wav, reason)
-                except Exception:  # noqa: BLE001
-                    pass
-
-    def _feed_session(self, now, threshold, data):
-        """Handle one chunk of the active session; caller holds the lock."""
-        sess = self._session
-        r = rms_s16(data)
-        if r > sess['peak']:
-            sess['peak'] = r
-        t = now - sess['start_t']
-        if r >= threshold:
-            sess['last_voice'] = t
-            self._pcm.extend(data)
-        elif (t - sess['last_voice'] >= sess['silence_limit']
-                and t >= sess['min_dur']):
-            self._close_session('silence')
-        elif t >= sess['max_dur']:
-            self._close_session('max')
-        else:
-            self._pcm.extend(data)
-
-    # -- sessions ----------------------------------------------------------
-
-    def start(self, silence_timeout=None):
-        """Begin a session (button press); pre-roll audio is included."""
-        with self._lock:
-            if self._session is not None:
-                return False
-            pcm = bytearray()
-            for chunk in self._ring:
-                pcm.extend(chunk)
-            self._ring.clear()
-            self._session = {
-                'start_t': time.monotonic(),
-                'last_voice': 0.0,
-                'peak': 0.0,
-                'silence_limit': float(
-                    silence_timeout if silence_timeout is not None
-                    else self._cfg['silence_timeout']),
-                'min_dur': float(self._cfg['min_duration']),
-                'max_dur': float(self._cfg['max_duration']),
-            }
-            self._pcm = pcm
-            self.recording = True
-            return True
-
-    def stop(self):
-        """End a session (button release); delivery is asynchronous via
-        the reader thread so the daemon state machine keeps its ordering."""
-        with self._lock:
-            if self._session is None:
-                return False
-            self._close_session('manual')
-            return True
-
-    def snapshot(self):
-        """Audio collected so far in the active session (live preview);
-        b'' when no session is running."""
-        with self._lock:
-            if self._session is None:
-                return b''
-            return bytes(self._pcm)
-
-    def _close_session(self, reason):
-        """Caller holds the lock; queue audio for reader-thread delivery."""
-        sess = self._session
-        if sess is None:
-            return
-        self._session = None
-        self.recording = False
-        self.last_peak_rms = sess['peak']
-        pcm, self._pcm = bytes(self._pcm), bytearray()
-        self._pending = (pcm, reason)
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            pcm = bytes(self._pcm)
+            self._pcm = bytearray()
+            wav = pcm_to_wav(pcm, rate) if pcm else b''
+            try:
+                self._on_complete(wav, reason)
+            except Exception:  # noqa: BLE001
+                pass

@@ -61,8 +61,6 @@ DEFAULTS = {
     'hold_silence_timeout': 15.0,
     'min_duration': 0.4,
     'max_duration': 60.0,
-    # seconds of audio kept from just before the button press (ring buffer)
-    'pre_roll': 0.3,
     # live preview while holding (边说边上屏): interim transcription shown
     # as engine preedit every preview_interval seconds
     'voice_preview': True,
