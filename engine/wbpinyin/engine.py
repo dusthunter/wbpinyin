@@ -13,7 +13,9 @@ Key bindings (Chinese mode)
 - Shift (tap)          toggle Chinese/English mode
 - Ctrl+period          toggle Chinese/English punctuation
 - Ctrl+Shift+M         toggle fullwidth/halfwidth output
-- Ctrl+Alt+V           toggle voice input (via wbpinyin voice daemon)
+- Voice combo          hold-to-talk voice input (default Ctrl+Alt+V;
+                       voice.json keyboard_combos, pure-modifier combos
+                       like 'ctrl+win' supported)
 - Space / Enter        commit current candidate, or raw buffer if none
 - 1-6                  pick candidate on the current page (6 per page)
 - Backspace / Escape   delete / clear buffer
@@ -53,6 +55,9 @@ _K_PERIOD, _K_MINUS, _K_EQUAL = 46, 45, 61
 _K_BRACKET_LEFT, _K_BRACKET_RIGHT = 91, 93
 _K_APOSTROPHE = 39
 _K_SHIFT_L, _K_SHIFT_R = 65505, 65506
+_K_CTRL_L, _K_CTRL_R = 65507, 65508
+_K_ALT_L, _K_ALT_R = 65513, 65514
+_K_SUPER_L, _K_SUPER_R = 65515, 65516
 
 _M_SHIFT = IBus.ModifierType.SHIFT_MASK
 _M_CTRL = IBus.ModifierType.CONTROL_MASK
@@ -108,6 +113,14 @@ _MODIFIER_KEYS = {
     'super': _M_SUPER, 'win': _M_SUPER, 'meta': _M_SUPER,
 }
 
+# modifier keyvals per mask bit — for pure-modifier combo matching
+_MODIFIER_KEYVALS = {
+    _M_CTRL: (_K_CTRL_L, _K_CTRL_R),
+    _M_ALT: (_K_ALT_L, _K_ALT_R),
+    _M_SHIFT: (_K_SHIFT_L, _K_SHIFT_R),
+    _M_SUPER: (_K_SUPER_L, _K_SUPER_R),
+}
+
 _KEY_NAMES = {
     'space': _K_SPACE, 'tab': _K_TAB,
     'enter': _K_RETURN, 'return': _K_RETURN,
@@ -135,13 +148,21 @@ def _key_value(name):
 
 
 def parse_voice_combo(spec):
-    """'ctrl+alt+v' -> (modifier_mask, keyval), or None if invalid.
+    """'ctrl+alt+v' -> (modifier_mask, keyval); 'ctrl+win' -> (mask, None).
 
-    At least one modifier is required so a bare key is never hijacked.
+    At least two parts are required so a bare key or bare modifier is never
+    hijacked. A spec made purely of modifiers (e.g. 'ctrl+win') yields
+    keyval None and fires on the press of any of its modifiers while the
+    others are held down — hold-to-talk without a third key.
     """
     parts = [p.strip().lower() for p in str(spec).split('+') if p.strip()]
     if len(parts) < 2:
         return None
+    if all(p in _MODIFIER_KEYS for p in parts):
+        mask = 0
+        for mod in parts:
+            mask |= _MODIFIER_KEYS[mod]
+        return (mask, None) if mask else None
     key = _key_value(parts[-1])
     if key is None:
         return None
@@ -222,15 +243,21 @@ class WbpinyinEngine(IBus.Engine):
         shift = bool(state & _M_SHIFT)
 
         # Voice hold-to-talk: pressing a configured combo (default
-        # Ctrl+Alt+V) starts recording; releasing any key ends it. Works in
-        # CN/EN modes. The GNOME global shortcut also fires on the press, but
-        # its CLI stands aside while this engine is active, so no double
-        # trigger.
-        if is_press and self._voice_combo_matched(keyval, state):
-            if not self._voice_active:
-                self._voice_active = True
-                self._voice_cmd('start')
-            return True
+        # Ctrl+Alt+V; pure-modifier combos like Ctrl+Win also supported)
+        # starts recording; releasing any key ends it. Works in CN/EN modes.
+        # The GNOME global shortcut also fires on the press, but its CLI
+        # stands aside while this engine is active, so no double trigger.
+        if is_press:
+            matched, modifier_only = self._voice_combo_matched(keyval, state)
+            if matched:
+                if not self._voice_active:
+                    self._voice_active = True
+                    self._voice_cmd('start')
+                if not modifier_only:
+                    return True
+                # Pure-modifier trigger: do NOT consume the key event, so
+                # the application keeps a consistent modifier press/release
+                # pair; fall through to the pass-through below.
         # Releasing any key while a voice session is active ends it (the
         # user may let go of the combo key or a modifier first); fall through
         # so the release is then processed normally.
@@ -376,10 +403,20 @@ class WbpinyinEngine(IBus.Engine):
                  f'{resp.get("error", state or "no response")}')
 
     def _voice_combo_matched(self, keyval, state):
+        """Returns (matched, modifier_only). A pure-modifier combo fires on
+        the press of any of its modifiers while the others are held, so
+        either press order triggers it."""
         for mask, kv in get_voice_combos():
-            if keyval == kv and (state & mask) == mask:
-                return True
-        return False
+            if kv is not None:
+                if keyval == kv and (state & mask) == mask:
+                    return True, False
+            else:
+                for bit, keyvals in _MODIFIER_KEYVALS.items():
+                    if keyval in keyvals and (mask & bit):
+                        rest = mask & ~bit
+                        if (state & rest) == rest or (state & mask) == mask:
+                            return True, True
+        return False, False
 
     # ----------------------------------------------------- voice preview
 

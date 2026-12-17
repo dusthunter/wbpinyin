@@ -315,6 +315,8 @@ def main():
           and not e.committed)
 
     # ---- voice hold-to-talk (mocked; never touches the real daemon)
+    # Pin combos so the suite is independent of the user's voice.json
+    eng._voice_combos = [eng.parse_voice_combo('ctrl+alt+v')]
     e = fresh()
     handled = e.press(ord('v'), CTRL | ALT)  # V press
     check('V press starts voice session',
@@ -340,6 +342,36 @@ def main():
           not e._voice_active and e.voice_cmds == ['start', 'stop'],
           f'cmds={e.voice_cmds}')
 
+    # ---- pure-modifier combo (e.g. ctrl+win): no third key needed
+    eng._voice_combos = [eng.parse_voice_combo('ctrl+win')]
+    e = fresh()
+    e.press(eng._K_CTRL_L)  # Ctrl alone: not yet a combo
+    check('modifier combo: first press does not trigger',
+          not e._voice_active and not e.voice_cmds,
+          f'cmds={e.voice_cmds}')
+    handled = e.press(eng._K_SUPER_L, CTRL)  # Win while Ctrl held
+    check('modifier combo: Ctrl+Win starts voice and passes through',
+          e._voice_active and e.voice_cmds == ['start'] and handled is False,
+          f'cmds={e.voice_cmds} handled={handled}')
+    e.release(eng._K_SUPER_L, CTRL)
+    check('modifier combo: release stops voice session',
+          not e._voice_active and e.voice_cmds == ['start', 'stop'],
+          f'cmds={e.voice_cmds}')
+    # reversed order: Super first, then Ctrl — also triggers
+    e = fresh()
+    e.press(eng._K_SUPER_L)  # Super alone: not yet a combo
+    check('modifier combo: Super alone does not trigger',
+          not e._voice_active and not e.voice_cmds,
+          f'cmds={e.voice_cmds}')
+    handled = e.press(eng._K_CTRL_L, SUPER)  # Ctrl while Super held
+    check('modifier combo: reversed order triggers on Ctrl press',
+          e._voice_active and e.voice_cmds == ['start'] and handled is False,
+          f'cmds={e.voice_cmds} handled={handled}')
+    e.release(eng._K_CTRL_L, SUPER)
+    check('modifier combo: Ctrl release stops voice',
+          not e._voice_active and e.voice_cmds == ['start', 'stop'],
+          f'cmds={e.voice_cmds}')
+
     # ---- voice combo parser (configurable hotkeys)
     check('parse ctrl+alt+v',
           eng.parse_voice_combo('ctrl+alt+v') == (CTRL | ALT, ord('v')),
@@ -350,6 +382,11 @@ def main():
     check('parse win alias',
           eng.parse_voice_combo('win+q') == (SUPER, ord('q')),
           str(eng.parse_voice_combo('win+q')))
+    check('parse pure-modifier ctrl+win',
+          eng.parse_voice_combo('ctrl+win') == (CTRL | SUPER, None),
+          str(eng.parse_voice_combo('ctrl+win')))
+    check('single modifier rejected',
+          eng.parse_voice_combo('ctrl') is None)
     check('bare key rejected (never hijack a plain key)',
           eng.parse_voice_combo('v') is None)
     check('unknown modifier rejected',

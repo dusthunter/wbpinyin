@@ -54,7 +54,9 @@ English: [README_en.md](README_en.md)
 - **键盘组合键（默认 Ctrl+Alt+V）**：按住开始、松开停止。由输入法引擎处理
   （它能收到按键释放事件），需本输入法处于激活状态。组合键可在
   `voice.json` 的 `keyboard_combos` 中配置、支持多组（如
-  `["ctrl+alt+v", "alt+space"]`），改后 `ibus restart` 生效。
+  `["ctrl+alt+v", "alt+space"]`），改后 `ibus restart` 生效。也支持
+  **纯修饰键组合**（如 `"ctrl+win"`，不带第三键）：按住其中一键再按下
+  另一键即开始录音，两种按下顺序都能触发，松开任一键停止。
 
 若当前激活的不是本输入法且用的是键盘组合键，GNOME 全局快捷键退化为
 "按一下开始、再按一下停止"的切换模式，并有静默兜底自动停止（鼠标键不受此限）。
