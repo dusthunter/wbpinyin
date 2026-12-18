@@ -16,7 +16,8 @@ Key bindings (Chinese mode)
 - Voice combo          hold-to-talk voice input (default Ctrl+Alt+V;
                        voice.json keyboard_combos, pure-modifier combos
                        like 'ctrl+win' supported)
-- Space / Enter        commit current candidate, or raw buffer if none
+- Space                commit current candidate, or raw buffer if none
+- Enter                commit raw buffer (typed code), bypass candidates
 - 1-6                  pick candidate on the current page (6 per page)
 - Backspace / Escape   delete / clear buffer
 - PageUp/PageDown, -, =, [, ]   page candidates
@@ -66,7 +67,7 @@ _M_SUPER = IBus.ModifierType.SUPER_MASK
 _M_RELEASE = IBus.ModifierType.RELEASE_MASK
 
 _PAGE_SIZE = 6
-_CAND_CAP = 20
+_CAND_CAP = 30
 _SHIFT_TAP_SECONDS = 0.3
 
 # ASCII punctuation -> Chinese; quotes are pairs handled with state
@@ -315,11 +316,17 @@ class WbpinyinEngine(IBus.Engine):
                 self._commit_raw(buf)
             return False
 
-        # commit keys: only while composing, otherwise pass through so the
-        # application receives its normal space/Enter behaviour
-        if keyval in (_K_SPACE, _K_RETURN, _K_KP_ENTER):
+        # Space commits the current candidate; Enter commits the raw buffer
+        # (classic IME / ibus-table behaviour, so typed English goes on
+        # screen as typed). Idle buffer passes through to the application.
+        if keyval == _K_SPACE:
             if buf:
                 self._commit_current_or_raw()
+                return True
+            return False
+        if keyval in (_K_RETURN, _K_KP_ENTER):
+            if buf:
+                self._commit_raw(buf)
                 return True
             return False
         # number selection while composing (1-<page size> pick within the
@@ -453,7 +460,12 @@ class WbpinyinEngine(IBus.Engine):
                     out.append(t)
         py = buf.replace("'", '')
         if py:
-            for t in self._pinyin.lookup(py, 10, prefer_words=("'" in buf)):
+            # a full syllable carries up to 40 weight-ranked single chars;
+            # cap 10 hid common ones from the list entirely (尾 ranks 19
+            # for "wei") — deepen to 20 for full syllables only
+            py_cap = 20 if py in self._pinyin.syllable_set else 10
+            for t in self._pinyin.lookup(py, py_cap,
+                                         prefer_words=("'" in buf)):
                 if t not in seen:
                     seen.add(t)
                     out.append(t)

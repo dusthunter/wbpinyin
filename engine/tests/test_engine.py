@@ -80,15 +80,25 @@ def main():
     e.press(eng._K_SPACE)
     check('wubi: q+space commits 我', e.committed == ['我'], str(e.committed))
 
+    # Enter commits the raw buffer, bypassing candidates (classic IME /
+    # ibus-table behaviour), so typed English goes on screen as typed
     e = fresh()
     e.type_str('r')
     e.press(eng._K_RETURN)
-    check('wubi: r+Enter commits 的', e.committed == ['的'], str(e.committed))
+    check('wubi: r+Enter commits raw r', e.committed == ['r'], str(e.committed))
 
     e = fresh()
     e.type_str('k')
     e.press(eng._K_KP_ENTER)
-    check('wubi: k+KP_Enter commits 中', e.committed == ['中'], str(e.committed))
+    check('wubi: k+KP_Enter commits raw k', e.committed == ['k'], str(e.committed))
+
+    e = fresh()
+    e.type_str('hello')  # would compose 和/喝/... candidates in CN mode
+    check('english: hello still has Chinese candidates',
+          bool(e._candidates), str(e._candidates[:3]))
+    e.press(eng._K_RETURN)
+    check('english: hello+Enter commits raw hello',
+          e.committed == ['hello'], str(e.committed))
 
     # ---- candidate display carries the wubi code (pinyin aux removed)
     e = fresh()
@@ -138,6 +148,13 @@ def main():
     check("apostrophe: xi'an yields 西安", '西安' in e._candidates,
           str(e._candidates[:6]))
 
+    # full-syllable depth: 尾 (weight rank 19 for "wei") must be reachable,
+    # the old pinyin cap of 10 hid it from the candidate list entirely
+    e = fresh()
+    e.type_str('wei')
+    check('pinyin: wei candidates include 尾', '尾' in e._candidates,
+          str(e._candidates))
+
     # ---- idle-state passthrough (regression: Enter/digit swallowing)
     e = fresh()
     handled = e.press(eng._K_RETURN)
@@ -163,6 +180,12 @@ def main():
           handled is False and not e.committed)
     handled = e.press(eng._K_SPACE)
     check('no-candidates: space commits raw buffer',
+          handled is True and e.committed == ['jjjjjjjjjj'], str(e.committed))
+
+    e = fresh()
+    e.type_str('jjjjjjjjjj')
+    handled = e.press(eng._K_RETURN)
+    check('no-candidates: Enter commits raw buffer',
           handled is True and e.committed == ['jjjjjjjjjj'], str(e.committed))
 
     # ---- CN/EN mode toggle (Shift tap)
