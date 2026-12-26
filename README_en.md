@@ -13,8 +13,14 @@ Linux (GNOME/Wayland, ibus) input method, Chinese 文档: [README.md](README.md)
   know fall back to Pinyin with no mode switch (`xi'an`-style separators
   supported). Dictionaries: Jidian Wubi 86 (136k entries, Jishuang word
   frequencies) + Rime Simplified-Pinyin (60k words). Candidate order matches
-  Jidian Wubi (exact full-code match first, then frequency), and every
-  candidate shows its Wubi code (e.g. `多 qqu`).
+  Jidian Wubi (exact full-code match first, then user frequency, then
+  dictionary frequency), and every candidate shows its Wubi code
+  (e.g. `多 qqu`).
+- **User frequency & custom phrases** — picking a candidate teaches the
+  engine (counts persist in `~/.config/wbpinyin/user_freq.json`; raw-code
+  commits and voice input never count). Phrases listed in
+  `~/.config/wbpinyin/user_phrases.txt` — with auto-derived or explicit Wubi
+  codes — always pin to the top of the candidate list. Both files hot-reload.
 - **Voice input** — hold a mouse button or Ctrl+Alt+V, speak, release, and the
   text is committed. PipeWire on-demand recording (the microphone opens *only*
   while the key is held), local inference, fully offline, Chinese by default,

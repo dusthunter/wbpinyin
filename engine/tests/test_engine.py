@@ -7,8 +7,11 @@ semantics, candidate selection, navigation, toggles and modifier handling.
 
 Run: python3 engine/tests/test_engine.py
 """
+import json
 import os
+import shutil
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
@@ -17,6 +20,7 @@ gi.require_version('IBus', '1.0')
 from gi.repository import IBus  # noqa: E402
 
 from wbpinyin import engine as eng  # noqa: E402
+from wbpinyin.userdata import UserData  # noqa: E402
 
 FAILURES = []
 CTRL = IBus.ModifierType.CONTROL_MASK
@@ -72,7 +76,33 @@ def fresh():
     return TestEngine()
 
 
+_TMP = None
+
+
+def reset_user_data(phrases=''):
+    """Repoint the engine's UserData singleton at clean temp files.
+
+    Mirrors the ``_voice_combos`` pinning below: the suite must never
+    read or write the real ~/.config/wbpinyin.
+    """
+    global _TMP
+    if _TMP is None:
+        _TMP = tempfile.mkdtemp(prefix='wbpinyin-engine-test-')
+    pp = os.path.join(_TMP, 'user_phrases.txt')
+    fp = os.path.join(_TMP, 'user_freq.json')
+    with open(pp, 'w', encoding='utf-8') as f:
+        f.write(phrases)
+    for stale in (fp, fp + '.bak'):
+        if os.path.exists(stale):
+            os.remove(stale)
+    eng._user_data = UserData(*eng.get_dicts(), phrases_path=pp, freq_path=fp)
+    return pp, fp
+
+
 def main():
+    # user data pinned to temp paths for the whole run (see reset_user_data)
+    reset_user_data()
+
     # ---- wubi commit paths
     e = fresh()
     e.type_str('q')
@@ -436,6 +466,105 @@ def main():
     check('EN mode: space passthrough', handled is False)
     handled = e.press(51)
     check('EN mode: digit passthrough', handled is False)
+
+    # ---- user data: custom phrases + learned frequency (temp-pinned)
+    pp, fp = reset_user_data('办理 xyzq\n办 q\n')
+    e = fresh()
+    e.type_str('xyz')
+    check('phrase pinned on top (wubi prefix)',
+          e._candidates[0] == '办理', str(e._candidates[:3]))
+    check('phrase display carries its code',
+          e._display_for('办理') == '办理 xyzq', e._display_for('办理'))
+    e = fresh()
+    e.type_str('q')
+    check('phrase outranks exact wubi match',
+          e._candidates[0] == '办' and '我' in e._candidates,
+          str(e._candidates[:3]))
+    e.press(eng._K_SPACE)
+    check('phrase commit goes on screen', e.committed == ['办'],
+          str(e.committed))
+    check('phrase commit not learned', eng.get_user_data().boosts == {},
+          str(eng.get_user_data().boosts))
+
+    # dedup: a phrase that is also a dictionary word appears only once
+    reset_user_data('办理\n')
+    e = fresh()
+    code = eng.get_user_data().phrase_code_of('办理')
+    check('derived phrase code for 办理', code == 'lwgj', str(code))
+    e.type_str(code[:2])
+    check('phrase deduped against dict result',
+          e._candidates.count('办理') == 1, str(e._candidates))
+    check('derived phrase code shown',
+          e._display_for('办理') == '办理 lwgj', e._display_for('办理'))
+
+    # learned frequency reorders within the pinyin tier ('wanqu' has no
+    # wubi hits, so all candidates share one tier)
+    reset_user_data()
+    e = fresh()
+    e.type_str('wanqu')
+    natural = list(e._candidates)
+    check('pinyin-tier baseline', len(natural) >= 3, str(natural))
+    target = natural[2]
+    e.press(eng._K_ESCAPE)  # clear the buffer: the loop retypes from scratch
+    for keyval in (51, 49, 49):  # '3' picks it; then it leads and '1' does
+        e.type_str('wanqu')
+        e.press(keyval)
+    e.type_str('wanqu')
+    check('learned freq rises to tier top',
+          e._candidates[0] == target,
+          f'target={target} first={e._candidates[0]}')
+    check('learn counts recorded',
+          eng.get_user_data().boosts.get(target) == 3,
+          str(eng.get_user_data().boosts))
+
+    # exact match still outranks learned frequency (ibus-table tiering)
+    reset_user_data()
+    e = fresh()
+    e.type_str('q')
+    check('q baseline: exact 我 first', e._candidates[0] == '我',
+          str(e._candidates[:3]))
+    second = e._candidates[1]
+    e.press(eng._K_ESCAPE)  # clear the buffer: the loop retypes from scratch
+    for _ in range(5):
+        e.type_str('q')
+        e.press(50)  # '2': the boosted runner-up keeps index 1
+    e.type_str('q')
+    check('exact match outranks user freq',
+          e._candidates[0] == '我' and e._candidates[1] == second,
+          str(e._candidates[:3]))
+
+    # raw and punctuation commits never learn
+    reset_user_data()
+    e = fresh()
+    e.type_str('wanqu')
+    e.press(eng._K_RETURN)
+    check('raw commit passthrough', e.committed == ['wanqu'],
+          str(e.committed))
+    e.press(ord('.'))
+    check('punctuation commit does not learn',
+          e.committed == ['wanqu', '。']
+          and eng.get_user_data().boosts == {},
+          f'{e.committed} {eng.get_user_data().boosts}')
+
+    # voice injection (daemon -> commit_text directly) never learns
+    reset_user_data()
+    e = fresh()
+    e.commit_text(IBus.Text.new_from_string('语音注入文本'))
+    check('voice injection not learned',
+          eng.get_user_data().boosts == {},
+          str(eng.get_user_data().boosts))
+
+    # focus-out flushes pending learned counts
+    pp, fp = reset_user_data()
+    e = fresh()
+    e.type_str('q')
+    e.press(eng._K_SPACE)  # commits 我; the flush is debounced
+    e.do_focus_out()
+    with open(fp, encoding='utf-8') as f:
+        data = json.load(f)
+    check('focus-out flush persists counts', data == {'我': 1}, str(data))
+
+    shutil.rmtree(_TMP, ignore_errors=True)
 
     print()
     if FAILURES:

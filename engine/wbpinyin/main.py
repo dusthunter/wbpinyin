@@ -13,7 +13,7 @@ import gi
 gi.require_version('IBus', '1.0')
 from gi.repository import GLib, GObject, IBus
 
-from .engine import WbpinyinEngine, get_dicts
+from .engine import WbpinyinEngine, get_dicts, get_user_data
 from .ipc import ENGINE_SOCK, UnixLineServer
 
 COMPONENT_NAME = 'com.github.dusthunter.wbpinyin'
@@ -43,8 +43,10 @@ class IMApp:
         self.factory = IBus.Factory.new(self.bus.get_connection())
         self.factory.add_engine(ENGINE_NAME, GObject.type_from_name('WbpinyinEngine'))
 
-        # preload dictionaries so the first activation is instant
+        # preload dictionaries and user data so the first activation is
+        # instant (and an unreadable freq file is logged early)
         get_dicts()
+        get_user_data()
 
         # voice text injection endpoint
         self.ipc = UnixLineServer(ENGINE_SOCK, self._on_ipc)

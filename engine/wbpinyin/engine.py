@@ -24,6 +24,7 @@ Key bindings (Chinese mode)
 - Up/Down, Left/Right  move candidate cursor
 """
 
+import atexit
 import os
 import time
 
@@ -31,6 +32,7 @@ from gi.repository import GLib, IBus
 
 from .dicts import PinyinDict, WubiDict
 from .ipc import DAEMON_SOCK, unix_call
+from .userdata import UserData
 
 # Diagnostic state tracking (voice-insertion debugging). Counters and a log
 # file let us see, after the fact, whether focus reached the engine and what
@@ -201,6 +203,24 @@ def get_voice_combos():
     return _voice_combos
 
 
+_user_data = None
+
+
+def get_user_data():
+    """Process-wide UserData singleton (custom phrases + learned frequency).
+
+    Tests may pin ``engine._user_data`` to a temp-path instance, mirroring
+    the ``_voice_combos`` pinning pattern, so the suite never touches the
+    real ~/.config/wbpinyin.
+    """
+    global _user_data
+    if _user_data is None:
+        wubi, pinyin = get_dicts()
+        _user_data = UserData(wubi, pinyin)
+        atexit.register(_user_data.flush)
+    return _user_data
+
+
 def to_fullwidth(text):
     out = []
     for ch in text:
@@ -340,6 +360,7 @@ class WbpinyinEngine(IBus.Engine):
                 base = (self._lookup.get_cursor_pos() // page_size) * page_size
                 pos = base + idx
                 if idx < page_size and pos < len(self._candidates):
+                    get_user_data().learn(self._candidates[pos])
                     self._commit_text(self._candidates[pos])
                 return True
 
@@ -451,14 +472,37 @@ class WbpinyinEngine(IBus.Engine):
         buf = self._buffer
         if not buf:
             return []
-        out = []
+        ud = get_user_data()
+        ud.reload()
+
+        # custom phrases lead everything: explicit user intent outranks
+        # dictionary ranking (wubi-prefix hits first, then pinyin hits)
+        phrase_hits = []
+        if "'" not in buf:
+            phrase_hits = ud.match_wubi(buf)
+        py = buf.replace("'", '')
+        if py:
+            phrase_hits += ud.match_pinyin(py)
+        phrase_out = []
         seen = set()
+        for t in phrase_hits:
+            if t not in seen:
+                seen.add(t)
+                phrase_out.append(t)
+
+        # ibus-table best_candidates tiering: exact full-code wubi match
+        # first, then other wubi, then pinyin; learned user frequency
+        # reorders WITHIN a tier (stable), never across tiers
+        exact, wubi_rest, py_rest = [], [], []
         if "'" not in buf:
             for t in self._wubi.lookup(buf, 10):
-                if t not in seen:
-                    seen.add(t)
-                    out.append(t)
-        py = buf.replace("'", '')
+                if t in seen:
+                    continue
+                seen.add(t)
+                if self._wubi.code_of.get(t) == buf:
+                    exact.append(t)
+                else:
+                    wubi_rest.append(t)
         if py:
             # a full syllable carries up to 40 weight-ranked single chars;
             # cap 10 hid common ones from the list entirely (尾 ranks 19
@@ -468,8 +512,13 @@ class WbpinyinEngine(IBus.Engine):
                                          prefer_words=("'" in buf)):
                 if t not in seen:
                     seen.add(t)
-                    out.append(t)
-        return out[:_CAND_CAP]
+                    py_rest.append(t)
+        boosts = ud.boosts
+        if boosts:
+            exact.sort(key=lambda t: -boosts.get(t, 0))
+            wubi_rest.sort(key=lambda t: -boosts.get(t, 0))
+            py_rest.sort(key=lambda t: -boosts.get(t, 0))
+        return (phrase_out + exact + wubi_rest + py_rest)[:_CAND_CAP]
 
     def _update(self):
         self._candidates = self._compute_candidates()
@@ -495,14 +544,17 @@ class WbpinyinEngine(IBus.Engine):
         self.update_auxiliary_text(IBus.Text.new_from_string(''), False)
 
     def _display_for(self, text):
-        """Candidate text with its wubi code appended, e.g. '多 qqu'."""
-        code = self._wubi.code_of.get(text)
+        """Candidate text with its wubi code appended, e.g. '多 qqu'.
+        Custom phrases show their explicit-or-derived code the same way."""
+        code = (get_user_data().phrase_code_of(text)
+                or self._wubi.code_of.get(text))
         return f'{text} {code}' if code else text
 
     def _commit_current_or_raw(self):
         if self._candidates:
             pos = self._lookup.get_cursor_pos()
             if 0 <= pos < len(self._candidates):
+                get_user_data().learn(self._candidates[pos])
                 self._commit_text(self._candidates[pos])
                 return
         self._commit_raw(self._buffer)
@@ -562,6 +614,7 @@ class WbpinyinEngine(IBus.Engine):
         if self._buffer or self._candidates:
             self._buffer = ''
             self._update()
+        get_user_data().flush()
 
     def do_reset(self):
         # NOTE: reset only clears the composition state; the engine instance
@@ -583,6 +636,7 @@ class WbpinyinEngine(IBus.Engine):
         self._update()
         if cleared:
             WbpinyinEngine.current = None
+        get_user_data().flush()
         _log(f'disable (disable=#{_STATS["disable"]}, current_cleared={cleared})')
 
 
