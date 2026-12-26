@@ -33,7 +33,10 @@ Linux (GNOME/Wayland, ibus) input method, Chinese 文档: [README.md](README.md)
   fast) / `whisper` (best mixed CN-EN) / `sensevoice` (multilingual
   compromise).
 - **Shortcuts** — Shift (CN/EN), Ctrl+. (CN/EN punctuation), Ctrl+Shift+M
-  (full/half width).
+  (full/half width); the panel indicator shows 中/英 live, and punctuation
+  /fullwidth state appears as clickable switches in the input-source menu
+  (the dunhao 、 commits from the `\` key; `/` stays a slash, as in
+  mainstream IMEs).
 
 ## Install
 

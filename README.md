@@ -19,7 +19,8 @@ English: [README_en.md](README_en.md)
 - **模糊音**：zh/z、n/l、f/h、an/ang 等四组等价可按组开启
   （`~/.config/wbpinyin/engine.json` 配置），模糊候选排在精确拼音候选之后，
   详见下文「模糊音」。
-- **中英文 / 标点 / 全角半角** 快捷键切换（Shift、Ctrl+.、Ctrl+Shift+M）。
+- **中英文 / 标点 / 全角半角** 快捷键切换（Shift、Ctrl+.、Ctrl+Shift+M）；
+  顶栏图标实时显示中/英，标点与全角状态在输入法菜单中可视可点。
 - **语音输入**：**按住说话、松开即出字**（鼠标中键或 Ctrl+Alt+V），
   PipeWire 按需录音（麦克风仅按住期间打开），本地 GPU 推理、全程离线、
   默认中文识别；识别引擎三选一可切换——paraformer（日常：中文准、标点原生、快）/
@@ -43,6 +44,11 @@ English: [README_en.md](README_en.md)
 | ↑↓ ←→ | 移动候选光标 |
 
 引擎级开关 Ctrl+Space（ibus 框架默认）由 ibus 处理。
+
+顶栏图标随中英切换实时显示「中/英」；点击顶栏输入法图标，菜单内有
+「中文输入 / 中文标点 / 全角输出」三个开关，鼠标点击即切换（与 Shift、
+Ctrl+.、Ctrl+Shift+M 快捷键等效）。顿号用 `\` 键上屏（`/` 保留为斜杠，
+与主流输入法一致）。
 
 ## 语音输入流程
 

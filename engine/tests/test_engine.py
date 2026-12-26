@@ -252,6 +252,14 @@ def main():
     check('punct: quote pairing', e.committed == ['\u201c', '\u201d'],
           str(e.committed))
 
+    # a half-open quote must not carry into the next app's context
+    e = fresh()
+    e.press(ord('"'))
+    e.do_focus_out()
+    e.press(ord('"'))
+    check('quote: focus-out resets pairing',
+          e.committed == ['\u201c', '\u201c'], str(e.committed))
+
     e = fresh()
     e.type_str('q')
     e.press(ord('.'))
@@ -274,6 +282,52 @@ def main():
     e.press(eng._K_SPACE)  # raw commit goes through fullwidth conversion
     check('fullwidth applies to raw commit',
           e.committed == [eng.to_fullwidth('jjjjjjjjjj')], str(e.committed))
+
+    # ---- dunhao: the \ key commits 、; / stays a slash (mainstream)
+    e = fresh()
+    e.press(92)  # backslash — the conventional dunhao key
+    check('punct: backslash -> 、', e.committed == ['、'], str(e.committed))
+    e = fresh()
+    handled = e.press(ord('/'))
+    check('punct: slash passes through', handled is False and not e.committed)
+
+    # ---- input-method menu properties (panel InputMode override)
+    e = fresh()
+    check('props: initial state (中 / punct on / fullwidth off)',
+          e._props['InputMode'].get_symbol().get_text() == '中'
+          and e._props['InputMode'].get_state() == IBus.PropState.CHECKED
+          and e._props['CnPunct'].get_state() == IBus.PropState.CHECKED
+          and e._props['Fullwidth'].get_state() == IBus.PropState.UNCHECKED)
+    e.press(eng._K_SHIFT_L)
+    e.release(eng._K_SHIFT_L)
+    check('props: EN mode flips panel symbol to 英',
+          e._props['InputMode'].get_symbol().get_text() == '英'
+          and e._props['InputMode'].get_state() == IBus.PropState.UNCHECKED)
+    e.press(eng._K_SHIFT_L)
+    e.release(eng._K_SHIFT_L)
+    check('props: CN mode restores 中',
+          e._props['InputMode'].get_symbol().get_text() == '中'
+          and e._props['InputMode'].get_state() == IBus.PropState.CHECKED)
+    e.do_property_activate('InputMode', IBus.PropState.UNCHECKED)
+    check('props: menu switch -> EN mode', e._cn_mode is False)
+    e.do_property_activate('InputMode', IBus.PropState.CHECKED)
+    check('props: menu switch -> CN mode', e._cn_mode is True)
+    e.press(eng._K_PERIOD, CTRL)
+    check('props: Ctrl+. syncs punct switch',
+          e._props['CnPunct'].get_state() == IBus.PropState.UNCHECKED)
+    e.do_property_activate('CnPunct', IBus.PropState.CHECKED)
+    check('props: menu switch -> punct on',
+          e._cn_punct is True
+          and e._props['CnPunct'].get_state() == IBus.PropState.CHECKED)
+    e.do_property_activate('CnPunct', IBus.PropState.UNCHECKED)
+    handled = e.press(92)
+    check('props: backslash passes through when punct off',
+          handled is False and not e.committed)
+    e.press(ord('M'), CTRL | SHIFT)
+    check('props: Ctrl+Shift+M syncs fullwidth switch',
+          e._props['Fullwidth'].get_state() == IBus.PropState.CHECKED)
+    e.do_property_activate('Fullwidth', IBus.PropState.UNCHECKED)
+    check('props: menu switch -> fullwidth off', e._fullwidth is False)
 
     # ---- editing keys
     e = fresh()

@@ -76,7 +76,7 @@ _SHIFT_TAP_SECONDS = 0.3
 PUNCT_MAP = {
     ',': '，',
     '.': '。',
-    '/': '、',
+    '\\': '、',  # dunhao: the conventional \ key; / stays a slash
     ';': '；',
     '?': '？',
     '!': '！',
@@ -285,6 +285,7 @@ class WbpinyinEngine(IBus.Engine):
         self._voice_active = False
         self._voice_preview = ''
         self._wubi, self._pinyin = get_dicts()
+        self._init_props()
 
     # ------------------------------------------------------------------ keys
 
@@ -444,15 +445,92 @@ class WbpinyinEngine(IBus.Engine):
     # ------------------------------------------------------------- actions
 
     def _toggle_cn_en(self):
-        self._cn_mode = not self._cn_mode
-        self._buffer = ''
-        self._update()
+        self._set_cn_mode(not self._cn_mode)
 
     def _toggle_cn_punct(self):
-        self._cn_punct = not self._cn_punct
+        self._set_cn_punct(not self._cn_punct)
 
     def _toggle_fullwidth(self):
-        self._fullwidth = not self._fullwidth
+        self._set_fullwidth(not self._fullwidth)
+
+    def _set_cn_mode(self, on):
+        self._cn_mode = on
+        self._buffer = ''
+        self._update()
+        self._sync_props()
+
+    def _set_cn_punct(self, on):
+        self._cn_punct = on
+        self._sync_props()
+
+    def _set_fullwidth(self, on):
+        self._fullwidth = on
+        self._sync_props()
+
+    # --- input-method menu / panel indicator properties --------------
+    # gnome-shell replaces the panel indicator text with the symbol of
+    # the top-level 'InputMode' property (1-2 grapheme clusters); the
+    # other toggles surface as switches in the input-source menu. The
+    # 'InputMode' key spelling is case-sensitive (ibus convention).
+
+    def _init_props(self):
+        self._props = {}
+        self._prop_list = IBus.PropList()
+        for key, label, tooltip, symbol in (
+                ('InputMode', '中文输入 (Shift)', '切换中/英文输入', '中'),
+                ('CnPunct', '中文标点 (Ctrl+.)', '切换中/英文标点', None),
+                ('Fullwidth', '全角输出 (Ctrl+Shift+M)',
+                 '切换全角/半角输出', None)):
+            kwargs = {
+                'key': key,
+                'prop_type': IBus.PropType.TOGGLE,
+                'label': IBus.Text.new_from_string(label),
+                'tooltip': IBus.Text.new_from_string(tooltip),
+                'sensitive': True,
+                'visible': True,
+                'state': IBus.PropState.UNCHECKED,
+            }
+            if symbol is not None:
+                kwargs['symbol'] = IBus.Text.new_from_string(symbol)
+            prop = IBus.Property(**kwargs)
+            self._props[key] = prop
+            self._prop_list.append(prop)
+        self._apply_prop_state()
+
+    def _apply_prop_state(self):
+        self._props['InputMode'].set_symbol(
+            IBus.Text.new_from_string('中' if self._cn_mode else '英'))
+        self._props['InputMode'].set_state(
+            IBus.PropState.CHECKED if self._cn_mode
+            else IBus.PropState.UNCHECKED)
+        self._props['CnPunct'].set_state(
+            IBus.PropState.CHECKED if self._cn_punct
+            else IBus.PropState.UNCHECKED)
+        self._props['Fullwidth'].set_state(
+            IBus.PropState.CHECKED if self._fullwidth
+            else IBus.PropState.UNCHECKED)
+
+    def _sync_props(self):
+        self._apply_prop_state()
+        if self.get_connection() is None:
+            return  # offline (unit tests): nothing to push
+        for prop in self._props.values():
+            self.update_property(prop)
+
+    def _register_props(self):
+        if self.get_connection() is None:
+            return
+        self.register_properties(self._prop_list)
+
+    def do_property_activate(self, prop_key,
+                            prop_state=IBus.PropState.UNCHECKED):
+        checked = prop_state == IBus.PropState.CHECKED
+        if prop_key == 'InputMode':
+            self._set_cn_mode(checked)
+        elif prop_key == 'CnPunct':
+            self._set_cn_punct(checked)
+        elif prop_key == 'Fullwidth':
+            self._set_fullwidth(checked)
 
     def _voice_cmd(self, cmd):
         resp = unix_call(DAEMON_SOCK, {'cmd': cmd}, timeout=2.0)
@@ -648,6 +726,7 @@ class WbpinyinEngine(IBus.Engine):
         WbpinyinEngine.current = self
         _STATS['focus_in'] += 1
         _log(f'focus_in: current set (focus_in=#{_STATS["focus_in"]})')
+        self._register_props()
 
     def do_focus_out(self):
         _STATS['focus_out'] += 1
@@ -656,6 +735,8 @@ class WbpinyinEngine(IBus.Engine):
         if self._buffer or self._candidates:
             self._buffer = ''
             self._update()
+        # a half-open quote must not carry into the next app's context
+        self._quote_open = {'"': True, "'": True}
         get_user_data().flush()
 
     def do_reset(self):
