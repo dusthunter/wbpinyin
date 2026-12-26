@@ -30,7 +30,7 @@ import time
 
 from gi.repository import GLib, IBus
 
-from .dicts import PinyinDict, WubiDict
+from .dicts import FUZZY_GROUPS, PinyinDict, WubiDict
 from .ipc import DAEMON_SOCK, unix_call
 from .userdata import UserData
 
@@ -201,6 +201,37 @@ def get_voice_combos():
         combos = [c for c in (parse_voice_combo(s) for s in specs) if c]
         _voice_combos = combos or [parse_voice_combo(_VOICE_DEFAULT_COMBOS[0])]
     return _voice_combos
+
+
+_fuzzy_cfg = None
+
+
+def get_fuzzy_config():
+    """(enabled, groups) from ~/.config/wbpinyin/engine.json, cached per
+    process — restart ibus after edits (same as voice combos). Tests may
+    pin ``engine._fuzzy_cfg`` so the suite never reads the real config.
+    """
+    global _fuzzy_cfg
+    if _fuzzy_cfg is None:
+        import json
+        path = os.path.expanduser('~/.config/wbpinyin/engine.json')
+        fp = {}
+        try:
+            with open(path, encoding='utf-8') as f:
+                fp = (json.load(f) or {}).get('fuzzy_pinyin') or {}
+        except Exception:  # noqa: BLE001
+            pass
+        enabled = bool(fp.get('enabled'))
+        groups = fp.get('groups')
+        if groups is None:
+            groups = tuple(FUZZY_GROUPS)
+        elif isinstance(groups, list):
+            groups = tuple(g for g in groups
+                           if isinstance(g, str) and g in FUZZY_GROUPS)
+        else:
+            groups = ()
+        _fuzzy_cfg = (enabled, groups)
+    return _fuzzy_cfg
 
 
 _user_data = None
@@ -513,6 +544,17 @@ class WbpinyinEngine(IBus.Engine):
                 if t not in seen:
                     seen.add(t)
                     py_rest.append(t)
+            enabled, fuzzy_groups = get_fuzzy_config()
+            if enabled and fuzzy_groups:
+                # fuzzy variants are looked up like the exact query and
+                # appended strictly after its results (seen-dedup keeps
+                # exact matches on top within the pinyin tier)
+                for v in self._pinyin.fuzzy_variants(py, fuzzy_groups):
+                    v_cap = 20 if v in self._pinyin.syllable_set else 10
+                    for t in self._pinyin.lookup(v, v_cap):
+                        if t not in seen:
+                            seen.add(t)
+                            py_rest.append(t)
         boosts = ud.boosts
         if boosts:
             exact.sort(key=lambda t: -boosts.get(t, 0))

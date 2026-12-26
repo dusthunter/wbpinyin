@@ -21,6 +21,10 @@ Linux (GNOME/Wayland, ibus) input method, Chinese 文档: [README.md](README.md)
   commits and voice input never count). Phrases listed in
   `~/.config/wbpinyin/user_phrases.txt` — with auto-derived or explicit Wubi
   codes — always pin to the top of the candidate list. Both files hot-reload.
+- **Fuzzy pinyin** — optional equivalence groups (retroflex zh/z ch/c sh/s,
+  nasal n/l, f/h, front/back nasals an/ang en/eng in/ing) configured in
+  `~/.config/wbpinyin/engine.json` (off by default); fuzzy candidates rank
+  strictly after exact-pinyin ones and never disturb Wubi matching.
 - **Voice input** — hold a mouse button or Ctrl+Alt+V, speak, release, and the
   text is committed. PipeWire on-demand recording (the microphone opens *only*
   while the key is held), local inference, fully offline, Chinese by default,

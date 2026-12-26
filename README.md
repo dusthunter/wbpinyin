@@ -16,6 +16,9 @@ English: [README_en.md](README_en.md)
 - **用户词频与自定义短语**：选中候选上屏即自动累计个人词频；
   `~/.config/wbpinyin/user_phrases.txt` 定义的短语恒置顶候选。
   详见下文「自定义短语与用户词频」。
+- **模糊音**：zh/z、n/l、f/h、an/ang 等四组等价可按组开启
+  （`~/.config/wbpinyin/engine.json` 配置），模糊候选排在精确拼音候选之后，
+  详见下文「模糊音」。
 - **中英文 / 标点 / 全角半角** 快捷键切换（Shift、Ctrl+.、Ctrl+Shift+M）。
 - **语音输入**：**按住说话、松开即出字**（鼠标中键或 Ctrl+Alt+V），
   PipeWire 按需录音（麦克风仅按住期间打开），本地 GPU 推理、全程离线、
@@ -187,6 +190,28 @@ third_party/                  # whisper.cpp + 模型 + paraformer-venv（gitigno
 - 重置：删除该文件即可（引擎运行中删除也会立即生效，旧计数不会被回填）。
   条目超过 5000 时按计数截断，保留高频词。
 
+## 模糊音
+
+`~/.config/wbpinyin/engine.json` 配置（代码默认关闭；改后 `ibus restart` 生效）：
+
+```json
+{
+  "fuzzy_pinyin": {
+    "enabled": true,
+    "groups": ["retroflex", "nasal", "fh", "coda"]
+  }
+}
+```
+
+- 四组等价：`retroflex` 平翘舌（zh/z、ch/c、sh/s）、`nasal` 鼻音（n/l）、
+  `fh` 胡富（f/h）、`coda` 前后鼻音（an/ang、en/eng、in/ing）；`groups`
+  可只列部分组，缺省为全四组。
+- 模糊候选**排在精确拼音候选之后**（精确优先口径不变），五笔路径不受影响；
+  变体一律经音节表校验，不会造出非法音节串（如 `fo` 不会被换成不存在的
+  `ho`）。
+- 例：开启平翘舌后输 `zong` 除「宗/综…」外还能选到「中/珍…」；输
+  `zongguo` 可出「中国」。
+
 ## 语音模型（三引擎可切换）
 
 `voice.json` 的 `asr_engine` 选择引擎，改后 `systemctl --user restart
@@ -246,7 +271,6 @@ curl -L -o third_party/models/ggml-large-v3-turbo.bin \
 
 ## 已知边界（v0.1）
 
-- 模糊音（zh/z 等）未开启（后续可加配置）。
 - 全角模式只影响上屏文本，编码串始终半角。
 
 ## 许可证

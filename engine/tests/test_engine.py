@@ -102,6 +102,9 @@ def reset_user_data(phrases=''):
 def main():
     # user data pinned to temp paths for the whole run (see reset_user_data)
     reset_user_data()
+    # fuzzy config pinned off by default: the suite must never read the
+    # real ~/.config/wbpinyin/engine.json
+    eng._fuzzy_cfg = (False, ())
 
     # ---- wubi commit paths
     e = fresh()
@@ -563,6 +566,53 @@ def main():
     with open(fp, encoding='utf-8') as f:
         data = json.load(f)
     check('focus-out flush persists counts', data == {'我': 1}, str(data))
+
+    # ---- fuzzy pinyin (config pinned; the real engine.json is never read)
+    ALL_GROUPS = ('retroflex', 'nasal', 'fh', 'coda')
+    reset_user_data()  # clean boosts: exact candidates must stay a prefix
+    eng._fuzzy_cfg = (False, ALL_GROUPS)
+    e = fresh()
+    e.type_str('zong')
+    exact_zong = list(e._candidates)
+    check('fuzzy off: zong has no zhong chars', '中' not in exact_zong,
+          str(exact_zong[:6]))
+    eng._fuzzy_cfg = (True, ALL_GROUPS)
+    e = fresh()
+    e.type_str('zong')
+    fuzzy_zong = list(e._candidates)
+    check('fuzzy on: zhong chars join the zong list, after exact ones',
+          '中' in fuzzy_zong and fuzzy_zong[:len(exact_zong)] == exact_zong,
+          f'exact={exact_zong[:4]} fuzzy={fuzzy_zong[:8]}')
+    e = fresh()
+    e.type_str('zongguo')
+    check('fuzzy word lookup: zongguo reaches 中国',
+          '中国' in e._candidates, str(e._candidates[:6]))
+    eng._fuzzy_cfg = (False, ())
+    e = fresh()
+    e.type_str('zongguo')
+    check('fuzzy off: zongguo has no 中国', '中国' not in e._candidates,
+          str(e._candidates[:6]))
+
+    # group selectivity: retroflex has nothing to swap in 'xiang', coda does
+    eng._fuzzy_cfg = (False, ())
+    e = fresh()
+    e.type_str('xiang')
+    base_xiang = list(e._candidates)
+    eng._fuzzy_cfg = (True, ('retroflex',))
+    e = fresh()
+    e.type_str('xiang')
+    r_retro = list(e._candidates)
+    eng._fuzzy_cfg = (True, ('coda',))
+    e = fresh()
+    e.type_str('xiang')
+    r_coda = list(e._candidates)
+    check('retroflex-only leaves xiang untouched', r_retro == base_xiang,
+          f'{len(r_retro)} vs {len(base_xiang)}')
+    check('coda-only appends xian candidates after exact ones',
+          r_coda[:len(base_xiang)] == base_xiang
+          and len(r_coda) > len(base_xiang),
+          f'base={len(base_xiang)} coda={len(r_coda)}')
+    eng._fuzzy_cfg = (False, ())
 
     shutil.rmtree(_TMP, ignore_errors=True)
 

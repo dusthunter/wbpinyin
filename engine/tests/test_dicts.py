@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
-from wbpinyin.dicts import PinyinDict, WubiDict  # noqa: E402
+from wbpinyin.dicts import FUZZY_GROUPS, PinyinDict, WubiDict  # noqa: E402
 
 FAILURES = []
 
@@ -85,6 +85,38 @@ def main():
     check('mixed ma deduped', len(m) == len(set(m)))
     m2 = merged('zhongguo')  # >4: pinyin only
     check('mixed long buffer pinyin only', '中国' in m2, str(m2))
+
+    # --- fuzzy pinyin variants (group-selectable syllable swaps)
+    ALL = tuple(FUZZY_GROUPS)
+    fv = p.fuzzy_variants
+    check('fuzzy: zong <-> zhong',
+          'zhong' in fv('zong', ALL) and 'zong' in fv('zhong', ALL),
+          str(fv('zong', ALL)))
+    check('fuzzy: word-level zhongguo -> zongguo',
+          'zongguo' in fv('zhongguo', ALL), str(fv('zhongguo', ALL)))
+    check('fuzzy: si <-> shi',
+          'shi' in fv('si', ALL) and 'si' in fv('shi', ALL),
+          str(fv('si', ALL)))
+    check('fuzzy: nasal nan -> lan', 'lan' in fv('nan', ALL))
+    check('fuzzy: fh fu -> hu', 'hu' in fv('fu', ALL))
+    check('fuzzy: coda xiang -> xian', 'xian' in fv('xiang', ALL))
+    check('fuzzy: coda chan -> chang', 'chang' in fv('chan', ALL))
+    check('fuzzy: invalid swap filtered (fo never becomes ho)',
+          'ho' not in fv('fo', ALL), str(fv('fo', ALL)))
+    check('fuzzy: group selectivity (retroflex only)',
+          'zhong' in fv('zong', ('retroflex',))
+          and 'zhong' not in fv('zong', ('coda',)))
+    check('fuzzy: unknown group ignored', fv('zong', ('nope',)) == [])
+    fz = fv('zongguo', ALL)
+    check('fuzzy: self excluded, deduped, capped',
+          all(v != 'zongguo' and v.islower() and 0 < len(v) <= 12
+              for v in fz)
+          and len(set(fz)) == len(fz) and len(fz) <= 8, str(fz))
+    check('fuzzy: guards (empty/invalid input)',
+          fv('', ALL) == [] and fv('ABC', ALL) == []
+          and fv('a' * 13, ALL) == [])
+    check('fuzzy: ambiguous query stays within budget',
+          isinstance(fv('nulanxiang', ALL), list))
 
     print()
     if FAILURES:

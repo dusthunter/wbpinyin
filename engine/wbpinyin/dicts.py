@@ -13,6 +13,21 @@ from bisect import bisect_left
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _GT = '{'  # sorts after 'z', used as prefix-range upper bound
 
+# Fuzzy-pinyin equivalence groups, selectable by name in the engine config
+# (~/.config/wbpinyin/engine.json). 'cons' pairs swap at syllable-initial
+# position, 'coda' pairs swap at syllable-final position; each pair applies
+# in both directions. Every generated variant must be a real syllable of
+# the dictionary, which filters out nonsense such as fo -> ho.
+FUZZY_GROUPS = {
+    'retroflex': ('cons', (('zh', 'z'), ('ch', 'c'), ('sh', 's'))),
+    'nasal': ('cons', (('n', 'l'),)),
+    'fh': ('cons', (('f', 'h'),)),
+    'coda': ('coda', (('an', 'ang'), ('en', 'eng'), ('in', 'ing'))),
+}
+
+_FUZZY_MAX_VARIANTS = 8    # variants returned per query
+_FUZZY_NODE_BUDGET = 600   # segmentation-search nodes per query
+
 
 class WubiDict:
     """Wubi 86 lookup. Codes are 1-4 lowercase letters."""
@@ -145,6 +160,67 @@ class PinyinDict:
         if syls:
             return '/'.join(syls[:2])
         return None
+
+    def fuzzy_variants(self, s, groups, cap=_FUZZY_MAX_VARIANTS):
+        """Fuzzy-pinyin variants of a query string, excluding s itself.
+
+        The query is segmented against the syllable set; only valid syllable
+        segments are expanded (initial/coda swaps per ``groups``, both
+        directions), and every variant is checked against the syllable set.
+        Results are deduplicated, discovery-ordered and capped; a node
+        budget bounds the search on long ambiguous queries.
+        """
+        if (not s or not groups or cap <= 0 or len(s) > 12
+                or not s.isalpha() or not s.islower()):
+            return []
+        variants = []
+        seen = {s}
+        budget = [_FUZZY_NODE_BUDGET]
+
+        def dfs(pos, cur):
+            if budget[0] <= 0 or len(variants) >= cap:
+                return
+            budget[0] -= 1
+            if pos == len(s):
+                if cur != s and cur not in seen:
+                    seen.add(cur)
+                    variants.append(cur)
+                return
+            # raw char: keeps non-syllable tails intact, so prefix queries
+            # like 'zhongg' stay matchable
+            dfs(pos + 1, cur + s[pos])
+            # syllable segments, longest first
+            for n in range(min(6, len(s) - pos), 1, -1):
+                tok = s[pos:pos + n]
+                if tok not in self.syllable_set:
+                    continue
+                dfs(pos + n, cur + tok)
+                for v in self._syllable_fuzzy_variants(tok, groups):
+                    dfs(pos + n, cur + v)
+
+        dfs(0, '')
+        return variants
+
+    def _syllable_fuzzy_variants(self, syl, groups):
+        out = set()
+        for g in groups:
+            spec = FUZZY_GROUPS.get(g)
+            if spec is None:
+                continue
+            kind, pairs = spec
+            for a, b in pairs:
+                for x, y in ((a, b), (b, a)):
+                    if kind == 'cons':
+                        if not syl.startswith(x):
+                            continue
+                        v = y + syl[len(x):]
+                    else:
+                        if not syl.endswith(x):
+                            continue
+                        v = syl[:-len(x)] + y
+                    if v != syl and v in self.syllable_set:
+                        out.add(v)
+        return out
 
     def _word_prefix(self, pfx, cap):
         if len(pfx) <= 2:
